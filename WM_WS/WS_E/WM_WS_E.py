@@ -49,6 +49,7 @@ import socket
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from confluent_kafka import OFFSET_END
 
@@ -69,6 +70,48 @@ def saltar_al_final(consumer, particiones) -> None:
     for p in particiones:
         p.offset = OFFSET_END
     consumer.assign(particiones)
+
+
+class RelojCentral:
+    """Da la hora de CENTRAL aunque el reloj de este PC esté mal.
+
+    Es la misma clase que tiene WM_FO (está repetida a propósito: el FO y el
+    Engine van en imágenes de Docker distintas y solo comparten common/, que
+    también usa CENTRAL; así este arreglo no toca nada de CENTRAL).
+
+    CENTRAL descarta las peticiones cuyo "ts" tiene más de 30 s según SU
+    reloj. Si el de este PC va atrasado, las peticiones del menú 'r' llegarían
+    "viejas". CENTRAL publica su hora cada 5 s en el estado de la red; con ella
+    se calcula el desfase (hora de CENTRAL - hora de este PC) y las peticiones
+    se sellan con la hora de CENTRAL.
+
+    Cada cálculo se queda algo corto por lo que tarda el mensaje en llegar
+    (nunca largo), así que se guarda el MAYOR. Sin ningún estado recibido, el
+    desfase es 0 y se usa la hora del PC, como antes.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()      # lo escribe hilo_ordenes y lo lee el menú
+        self.desfase = None               # timedelta; None = aún no se sabe
+
+    def ajustar(self, ts_central) -> None:
+        """ts_central: el "ts" de un mensaje que CENTRAL acaba de publicar."""
+        try:
+            hora = datetime.fromisoformat(ts_central)
+        except (TypeError, ValueError):
+            return                        # mensaje sin "ts" o mal escrito
+        if hora.tzinfo is None:
+            hora = hora.replace(tzinfo=timezone.utc)
+        desfase = hora - datetime.now(timezone.utc)
+        with self.lock:
+            if self.desfase is None or desfase > self.desfase:
+                self.desfase = desfase
+
+    def ahora(self) -> str:
+        """Hora de CENTRAL en ISO 8601 (mismo formato que mensajes.ahora())."""
+        with self.lock:
+            desfase = self.desfase or timedelta(0)
+        return (datetime.now(timezone.utc) + desfase).isoformat(timespec="seconds")
 
 
 class Riego:
@@ -100,6 +143,7 @@ class Engine:
         self.producer = producer or ku.crear_producer(broker)
         self.dir_estado = dir_estado        # carpeta del fichero del riego en curso
         self.vigia = VigiaCentral()         # ¿CENTRAL sigue publicando el estado?
+        self.reloj = RelojCentral()         # hora de CENTRAL, para sellar las peticiones
 
         self.lock = threading.Lock()
         self.estado_ok = True               # False = avería simulada con 'k'
@@ -363,6 +407,10 @@ class Engine:
             if msg.topic() == m.T_STATUS:
                 if ku.es_para_mi(msg, m.KEY_RED):
                     self.vigia.latido()         # CENTRAL está viva
+                    try:
+                        self.reloj.ajustar(ku.leer(msg).get("ts"))   # y trae su hora
+                    except (ValueError, AttributeError):
+                        pass                    # estado mal formado: no se ajusta
                 continue
             if not ku.es_para_mi(msg, self.ws_id):
                 continue
@@ -456,7 +504,11 @@ class Engine:
             log("Duración no válida: escribe un número entero mayor que 0")
             return
         req_id = str(uuid.uuid4())
-        self.publicar(m.T_REQUESTS, m.solicitud_riego(req_id, "WS", None, self.ws_id, int(texto)))
+        peticion = m.solicitud_riego(req_id, "WS", None, self.ws_id, int(texto))
+        # Se sella con la hora de CENTRAL (ver RelojCentral): si el reloj de
+        # este PC está mal, CENTRAL descartaría la petición por "vieja".
+        peticion["ts"] = self.reloj.ahora()
+        self.publicar(m.T_REQUESTS, peticion)
         log(f"[PETICIÓN] Riego de {texto} s enviado a CENTRAL (req {req_id}). Si lo acepta, llegará un START")
 
     def mostrar_menu(self) -> None:

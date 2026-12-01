@@ -77,6 +77,30 @@ Se pueden lanzar tantas WS y FO como se quiera: cada WS con su ID, su
 nombre de contenedor y su volumen; cada FO con su ID (`FO-<número>`; un ID
 nuevo se da de alta solo en su primera petición).
 
+### Scripts que lo lanzan todo (Windows)
+
+En lugar de escribir los `docker run` a mano, dos scripts de PowerShell
+construyen las imágenes y abren una ventana por programa. El número de
+estaciones y de operarios se elige de 1 a 10:
+
+```powershell
+# PC 1 · 5 estaciones (WS-01 a WS-05), cada una con su Monitor y su Engine
+powershell -ExecutionPolicy Bypass -File scripts\pc_estaciones.ps1 -Numero 5
+
+# PC 2 · 3 operarios (FO-01 a FO-03) que piden riegos a esas 5 estaciones
+powershell -ExecutionPolicy Bypass -File scripts\pc_operarios.ps1 -Numero 3 -Estaciones 5
+```
+
+`pc_operarios.ps1` **genera un fichero de peticiones para cada operario** en
+`peticiones_generadas\` (una línea por estación, `WS-01#10`) y se lo pasa con
+`--fichero`. Cada operario empieza por una estación distinta. Con el operario
+ya en marcha, la opción `3` de su menú lanza otro fichero sin reiniciarlo: uno
+del repo (`WM_FO/peticiones.txt`) o cualquiera que se deje en esa carpeta
+(dentro del operario se llama `peticiones/NOMBRE.txt`). Opciones:
+`-Segundos 15` (duración de cada riego), `-Vueltas 2`, `-Manual` (sin fichero),
+`-Kafka` / `-Central host:puerto`, `-Simular` (enseña lo que haría sin arrancar
+nada) y `-Parar` (para y borra los contenedores).
+
 ### Sin Docker (para desarrollo)
 
 ```bash
@@ -97,7 +121,7 @@ python -m WM_FO.WM_FO 127.0.0.1:9092 FO-12
 | CENTRAL (panel web y consola) | ID, ubicación, estado con color, caudal, volumen, **agua total suministrada** y operario de cada WS. Botones: iniciar riego, bloquear y activar, en una WS o en todas. |
 | Monitor | Autenticación, Engine conectado, OK o FUGA, errores de conexión con CENTRAL. |
 | Engine | Menú: `k` avería on/off · `p` parar riego · `r` pedir riego · `q` salir. Telemetría de cada segundo. |
-| FO | Menú: `1` ver estaciones · `2` pedir riego (`WS-04#30`). Con `--fichero`, lanza las peticiones del fichero una a una. |
+| FO | Menú: `1` ver estaciones · `2` pedir riego (`WS-04#30`) · `3` lanzar un fichero de peticiones. Con `--fichero`, lanza las peticiones del fichero una a una al arrancar. |
 
 Estados de una WS: Disponible (verde), Regando (verde parpadeante), Fuga
 (rojo), Fuera de Servicio (naranja), Desconectada (gris).

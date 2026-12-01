@@ -115,3 +115,67 @@ def test_modo_fichero_no_se_queda_esperando_con_central_caida(tmp_path, monkeypa
     # Sin el arreglo esperaría 30 + 60 s por petición.
     assert (datetime.now() - inicio).total_seconds() < 3
     assert fo.producer.enviados == []
+
+
+# ------------------------------------------------ reloj del PC desajustado
+def _hace(**kw):
+    return (datetime.now(timezone.utc) - timedelta(**kw))
+
+
+def test_peticion_se_sella_con_la_hora_de_central(monkeypatch):
+    """Lo que pasó en el laboratorio: el PC del operario iba una hora
+    atrasado y CENTRAL descartaba sus peticiones (ts de hace 3600 s).
+    Con el estado de la red, el FO aprende la hora de CENTRAL y la usa."""
+    fo = fo_de_prueba()
+    fo.vigia.latido()
+    # Este PC va una hora atrasado: visto desde aquí, CENTRAL va una hora por delante.
+    estado = m.estado_red([])
+    estado["ts"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(timespec="seconds")
+    fo.guardar_estado(estado)
+
+    assert fo.pedir_riego("WS-04", 10, "r1")
+    _, _, peticion = fo.producer.enviados[-1]
+    ts = datetime.fromisoformat(peticion["ts"])
+    # El ts enviado es la hora de CENTRAL (1 h más que el reloj local), ±2 s.
+    diferencia = (ts - datetime.now(timezone.utc)).total_seconds()
+    assert abs(diferencia - 3600) <= 2
+
+
+def test_sin_estado_de_la_red_se_usa_la_hora_del_pc():
+    fo = fo_de_prueba()
+    fo.vigia.latido()
+    assert fo.pedir_riego("WS-04", 10, "r1")
+    ts = datetime.fromisoformat(fo.producer.enviados[-1][2]["ts"])
+    assert abs((ts - datetime.now(timezone.utc)).total_seconds()) <= 2
+
+
+def test_reloj_se_queda_con_el_estado_que_menos_tardo():
+    """Un estado que llega con retraso daría un desfase más pequeño: se ignora."""
+    reloj = wm_fo.RelojCentral()
+    reloj.ajustar(_hace(seconds=1).isoformat())      # tardó 1 s en llegar
+    reloj.ajustar(_hace(seconds=20).isoformat())     # este llegó con 20 s de retraso
+    assert abs(reloj.desfase.total_seconds() + 1) < 0.5
+    reloj.ajustar("no es una fecha")                 # no rompe nada
+    reloj.ajustar(None)
+    assert abs(reloj.desfase.total_seconds() + 1) < 0.5
+
+
+def test_pendiente_con_el_reloj_del_pc_atrasado(capsys):
+    """Con el PC una hora atrasado, un aviso recién enviado por CENTRAL trae
+    un ts una hora 'en el futuro': no es pendiente. Uno de antes de arrancar, sí."""
+    fo = fo_de_prueba()
+    central_ahora = datetime.now(timezone.utc) + timedelta(hours=1)
+    fo.reloj.ajustar(central_ahora.isoformat())
+    nuevo = m.resumen("r1", "FO-12", "WS-04", "TIEMPO", 5.0, 30)
+    nuevo["ts"] = central_ahora.isoformat(timespec="seconds")
+    viejo = dict(nuevo, ts=(central_ahora - timedelta(minutes=2)).isoformat(timespec="seconds"))
+    assert not fo.es_pendiente(nuevo)
+    assert fo.es_pendiente(viejo)
+
+
+def test_engine_tiene_el_mismo_reloj():
+    import WM_WS.WS_E.WM_WS_E as wm_e
+    reloj = wm_e.RelojCentral()
+    reloj.ajustar((datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    ts = datetime.fromisoformat(reloj.ahora())
+    assert abs((ts - datetime.now(timezone.utc)).total_seconds() - 3600) <= 2

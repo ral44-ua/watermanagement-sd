@@ -12,3 +12,5 @@ venv
 docs
 prompts
 tests
+.claude
+peticiones_generadas

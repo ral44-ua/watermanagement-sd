@@ -16,7 +16,8 @@ Dos modos:
   - Manual: menú para ver las estaciones y pedir riegos.
   - Fichero (--fichero): lanza las peticiones del fichero una a una. Espera a que
     cada una termine (RESUMEN o DENEGADA), deja 4 s y lanza la siguiente.
-    Al acabar el fichero pasa al menú manual.
+    Al acabar el fichero pasa al menú manual. Desde el menú también se puede
+    lanzar un fichero (opción 3) sin reiniciar el FO.
 
 El FO NO habla con ningún socket: todo va por Kafka. Por eso no necesita saber
 la IP de CENTRAL, solo la del broker.
@@ -38,7 +39,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from confluent_kafka import OFFSET_END
 
@@ -67,10 +68,13 @@ def id_fo(texto: str) -> str:
 def leer_peticion(linea: str) -> tuple:
     """'WS-04#30' -> ('WS-04', 30). Lanza ValueError si la línea no es válida.
 
-    El formato está pendiente de confirmar con el profesor: si cambia, solo hay
-    que tocar esta función.
+    El enunciado no fija el formato del fichero (el ejemplo está en blanco).
+    El nuestro es ID#segundos, pero se admite también que los dos campos
+    vengan separados por espacio, tabulador, ';' o ',' ("WS-04 30",
+    "WS-04;30"), por si el fichero de la corrección viene de otra manera.
+    Si el formato cambia, solo hay que tocar esta función.
     """
-    partes = linea.strip().split("#")
+    partes = re.split(r"\s*[#;,]\s*|\s+", linea.strip())
     if len(partes) != 2:
         raise ValueError("el formato es WS-04#30 (ID#segundos)")
     ws_id, segundos = partes[0].strip(), partes[1].strip()
@@ -89,7 +93,9 @@ def leer_fichero(ruta: str) -> list:
     peticiones por una errata.
     """
     peticiones = []
-    with open(ruta, encoding="utf-8") as f:
+    # "utf-8-sig": el Bloc de notas de Windows pone una marca invisible (BOM)
+    # al principio del fichero; con "utf-8" a secas la primera línea no valdría.
+    with open(ruta, encoding="utf-8-sig") as f:
         for n, linea in enumerate(f, start=1):
             if not linea.strip() or linea.lstrip().startswith("#"):
                 continue
@@ -123,6 +129,58 @@ def colocar_offsets(consumer, particiones) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Hora de CENTRAL
+# ---------------------------------------------------------------------------
+
+class RelojCentral:
+    """Da la hora de CENTRAL aunque el reloj de este PC esté mal.
+
+    Por qué: CENTRAL descarta las peticiones cuyo "ts" tiene más de 30 s, y
+    compara ese "ts" con SU reloj. En el laboratorio, el PC de los operarios
+    iba una hora atrasado: todas las peticiones llegaban "con 3600 s" y
+    CENTRAL las descartaba sin atenderlas.
+
+    Cómo: CENTRAL publica el estado de la red cada 5 s, y ese mensaje lleva su
+    hora ("ts"). Al recibirlo se calcula el desfase:
+
+        desfase = hora de CENTRAL - hora de este PC
+
+    y las peticiones se sellan con (hora de este PC + desfase), es decir, con
+    la hora de CENTRAL. No se toca el reloj del PC ni el código de CENTRAL.
+
+    El mensaje tarda un poco en llegar, así que cada cálculo se queda algo
+    corto (nunca largo). Por eso se guarda el MAYOR: es el del mensaje que
+    menos tardó. El error que queda (1 o 2 s) no importa frente a los 30 s.
+
+    Hasta que llega el primer estado de la red el desfase es 0: se usa la
+    hora del PC, como antes.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()      # lo escribe hilo_kafka y lo lee el menú
+        self.desfase = None               # timedelta; None = aún no se sabe
+
+    def ajustar(self, ts_central) -> None:
+        """ts_central: el "ts" de un mensaje que CENTRAL acaba de publicar."""
+        try:
+            hora = datetime.fromisoformat(ts_central)
+        except (TypeError, ValueError):
+            return                        # mensaje sin "ts" o mal escrito
+        if hora.tzinfo is None:
+            hora = hora.replace(tzinfo=timezone.utc)
+        desfase = hora - datetime.now(timezone.utc)
+        with self.lock:
+            if self.desfase is None or desfase > self.desfase:
+                self.desfase = desfase
+
+    def ahora(self) -> str:
+        """Hora de CENTRAL en ISO 8601 (mismo formato que mensajes.ahora())."""
+        with self.lock:
+            desfase = self.desfase or timedelta(0)
+        return (datetime.now(timezone.utc) + desfase).isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------------------
 # FO
 # ---------------------------------------------------------------------------
 
@@ -136,6 +194,7 @@ class FO:
         # antiguo es uno que llegó mientras el FO estaba cerrado.
         self.arranque = datetime.now(timezone.utc)
         self.vigia = VigiaCentral()     # ¿CENTRAL sigue publicando el estado?
+        self.reloj = RelojCentral()     # hora de CENTRAL, para sellar las peticiones
 
         # 'listo' se activa cuando Kafka nos asigna particiones. Hasta entonces NO se
         # puede pedir nada: con 'latest', lo que CENTRAL conteste antes de ese
@@ -166,8 +225,11 @@ class FO:
         if not self.vigia.disponible():
             log(f"[ERROR] Imposible conectar con WM_Central: no se envía la petición para {ws_id}")
             return False
-        ku.enviar(self.producer, m.T_REQUESTS, ws_id,
-                  m.solicitud_riego(req_id, "FO", self.fo_id, ws_id, segundos))
+        peticion = m.solicitud_riego(req_id, "FO", self.fo_id, ws_id, segundos)
+        # La petición se sella con la hora de CENTRAL, no con la de este PC:
+        # si nuestro reloj está mal, CENTRAL la descartaría por "vieja".
+        peticion["ts"] = self.reloj.ahora()
+        ku.enviar(self.producer, m.T_REQUESTS, ws_id, peticion)
         log(f"[PETICIÓN] Riego de {segundos} s en {ws_id} enviado (req {req_id[:8]})")
         return True
 
@@ -210,6 +272,7 @@ class FO:
             consumer.close()
 
     def guardar_estado(self, msg: dict) -> None:
+        self.reloj.ajustar(msg.get("ts"))      # el estado trae la hora de CENTRAL
         with self.lock:
             self.estaciones = msg["estaciones"]
 
@@ -222,8 +285,13 @@ class FO:
             return False
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
-        # 1 s de margen: "ts" va en segundos enteros (timespec="seconds").
-        return (self.arranque - ts).total_seconds() > 1
+        # "ts" es hora de CENTRAL y self.arranque es hora de este PC: se pasa
+        # el arranque a hora de CENTRAL antes de comparar. Si aún no se conoce
+        # el desfase (no ha llegado ningún estado de la red), se compara tal cual.
+        with self.reloj.lock:
+            desfase = self.reloj.desfase or timedelta(0)
+        # 2 s de margen: "ts" va en segundos enteros y el desfase tiene 1-2 s de error.
+        return (self.arranque + desfase - ts).total_seconds() > 2
 
     def mostrar_notificacion(self, n: dict) -> None:
         tipo, ws_id, req = n["tipo"], n["ws_id"], n["req_id"]
@@ -303,15 +371,32 @@ class FO:
             return
         self.pedir_riego(ws_id, segundos, str(uuid.uuid4()))
 
+    def pedir_fichero_teclado(self) -> None:
+        """Opción 3: lanzar un fichero de peticiones con el FO ya en marcha,
+        sin tener que cerrarlo y arrancarlo otra vez con --fichero.
+
+        Hace lo mismo que --fichero: mientras se recorre el fichero no hay
+        menú; al terminar, se vuelve a él. Con Docker, la ruta es la de DENTRO
+        del contenedor: un fichero de la imagen (WM_FO/peticiones.txt) o uno
+        de una carpeta montada con -v (peticiones/mis.txt).
+        """
+        ruta = input("Fichero de peticiones (ejemplo WM_FO/peticiones.txt): ").strip()
+        if not ruta:
+            log("No se ha indicado ningún fichero")
+            return
+        self.modo_fichero(ruta)
+
     def bucle_teclado(self) -> None:
         while True:
             log(f"--- WM_FO · {self.fo_id} ---")
-            log("    1 = ver estaciones   2 = pedir riego   q = salir   (y Enter)")
+            log("    1 = ver estaciones   2 = pedir riego   3 = lanzar fichero   q = salir   (y Enter)")
             opcion = input().strip().lower()
             if opcion == "1":
                 self.ver_estaciones()
             elif opcion == "2":
                 self.pedir_riego_teclado()
+            elif opcion == "3":
+                self.pedir_fichero_teclado()
             elif opcion == "q":
                 return
             elif opcion:

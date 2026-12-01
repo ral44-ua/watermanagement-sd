@@ -17,3 +17,12 @@ venv/
 # Riego en curso que guarda el Engine (WM_WS_E --estado)
 riego_WS-*.json
 riego_WS-*.json.tmp
+
+# Carpeta de trabajo de Claude Code (copias de trabajo temporales): no se sube
+.claude/
+
+# Ficheros de peticiones que genera scripts/pc_operarios.ps1 en cada PC
+peticiones_generadas/
+
+# Direcciones de Railway apuntadas en local
+scripts/.direcciones_estaciones
