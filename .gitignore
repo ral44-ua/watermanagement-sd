@@ -26,3 +26,7 @@ peticiones_generadas/
 
 # Direcciones de Railway apuntadas en local
 scripts/.direcciones_estaciones
+
+# Claves privadas (Release 2): nunca se suben
+*.pem
+*.key
