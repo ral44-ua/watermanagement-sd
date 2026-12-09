@@ -54,15 +54,19 @@ docker build -f WM_FO/Dockerfile     -t wm-fo .
 docker network create wm          # red para que el Engine encuentre a su Monitor
 ```
 
-Sustituid `CENTRAL` y `KAFKA` por las direcciones de Railway.
+Sustituid `CENTRAL`, `KAFKA` y `REGISTRY` por las direcciones de Railway e
+`IP_DEL_PC` por la IP de este PC (`ipconfig`). La clave de WM_Registry va en una
+variable, no en la orden: en Git Bash `export WM_REGISTRY_API_KEY=...`.
 
-**PC 1 · estaciones** (cada una en su terminal; primero el Monitor, después su Engine):
+**PC 1 · estaciones** (cada una en su terminal; primero el Monitor, después su Engine).
+La primera vez, en el menú del Monitor: `1` (alta en WM_Registry); después se
+autentica solo, también al relanzarlo (el token queda en su volumen).
 
 ```bash
-docker run -it --rm --name ws04-m --network wm wm-ws-m 9100 CENTRAL WS-04 --ubicacion "River Park"
+docker run -it --rm --name ws04-m --network wm -v wm-ws04m:/datos -e WM_REGISTRY_API_KEY wm-ws-m 9100 CENTRAL WS-04 --ubicacion "River Park" --registry https://REGISTRY --ip IP_DEL_PC
 docker run -it --rm --name ws04-e --network wm -v wm-ws04:/datos wm-ws-e KAFKA ws04-m:9100
 
-docker run -it --rm --name ws11-m --network wm wm-ws-m 9100 CENTRAL WS-11 --ubicacion "Riverside Gardens"
+docker run -it --rm --name ws11-m --network wm -v wm-ws11m:/datos -e WM_REGISTRY_API_KEY wm-ws-m 9100 CENTRAL WS-11 --ubicacion "Riverside Gardens" --registry https://REGISTRY --ip IP_DEL_PC
 docker run -it --rm --name ws11-e --network wm -v wm-ws11:/datos wm-ws-e KAFKA ws11-m:9100
 ```
 
@@ -109,7 +113,8 @@ pip install -r requirements.txt
 
 docker compose up -d                                  # Kafka local
 python -m WM_Central.WM_Central 9000 127.0.0.1:9092   # panel web en http://127.0.0.1:8080
-python -m WM_WS.WS_M.WM_WS_M 9100 127.0.0.1:9000 WS-04 --ubicacion "River Park"
+python -m WM_Registry.WM_Registry --puerto 8443        # con WM_REGISTRY_API_KEY y WM_TOKEN_SECRET
+python -m WM_WS.WS_M.WM_WS_M 9100 127.0.0.1:9000 WS-04 --ubicacion "River Park" --registry http://127.0.0.1:8443
 python -m WM_WS.WS_E.WM_WS_E 127.0.0.1:9092 127.0.0.1:9100
 python -m WM_FO.WM_FO 127.0.0.1:9092 FO-12
 ```

@@ -6,3 +6,5 @@ confluent-kafka==2.16.0
 cryptography==50.0.2
 # API REST de WM_Registry.
 flask==3.1.3
+# Cliente HTTPS del Monitor hacia WM_Registry.
+requests==2.32.5

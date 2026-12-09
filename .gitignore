@@ -30,3 +30,6 @@ scripts/.direcciones_estaciones
 # Claves privadas (Release 2): nunca se suben
 *.pem
 *.key
+
+# Token de WM_Registry que guarda el Monitor (WM_WS_M --datos)
+credenciales_WS-*.json

@@ -17,8 +17,14 @@
  y cada una tiene su parque:
    ... pc_estaciones.ps1 -Numero 5
 
+ Release 2: cada Monitor se da de alta en WM_Registry (HTTPS). Antes de
+ lanzar, en esta ventana (o el script la pedirá):
+   $env:WM_REGISTRY_API_KEY = 'la clave de API de WM_Registry'
+ La PRIMERA vez, en la ventana de cada Monitor: opción 1 (alta). El token
+ queda en el volumen wm-ws04m y las siguientes veces se autentica solo.
+
  Otras direcciones, o una lista de estaciones escrita a mano:
-   ... pc_estaciones.ps1 -Central host:puerto -Kafka host:puerto
+   ... pc_estaciones.ps1 -Central host:puerto -Kafka host:puerto -Registry https://...
    ... pc_estaciones.ps1 -Estaciones 'WS-04|River Park','WS-20|Plaza Mayor'
 
  Ver lo que haría, sin arrancar nada (no necesita Docker ni red):
@@ -33,6 +39,8 @@ param(
     [string]$Central = 'yamanote.proxy.rlwy.net:24727',
     # TCP proxy de kafka (-> :9092) en Railway
     [string]$Kafka = 'thomas.proxy.rlwy.net:37949',
+    # Dominio HTTPS de wm-registry en Railway (o la variable WM_REGISTRY_URL)
+    [string]$Registry = $env:WM_REGISTRY_URL,
     # Cuántas estaciones lanzar (1 a 10): WS-01, WS-02... cada una con su parque
     [ValidateRange(1, 10)][int]$Numero = 2,
     # O una lista a mano de 'ID|Ubicación' (entonces -Numero no se usa)
@@ -146,7 +154,7 @@ if ($Simular) {
         $id, $ubic = $item.Split('|', 2)
         Write-Host ('   {0}  {1,-20} contenedores {2}-m (Monitor) y {2}-e (Engine)' -f $id, $ubic, (Corto $id))
     }
-    Write-Host "   CENTRAL: $Central    Kafka: $Kafka"
+    Write-Host "   CENTRAL: $Central    Kafka: $Kafka    Registry: $Registry"
     exit 0
 }
 
@@ -158,6 +166,23 @@ if (Responde $Central) { Ok "CENTRAL responde en $Central" }
 else { Fallo "CENTRAL no responde en $Central. ¿Está desplegada en Railway? ¿Es el TCP proxy del puerto 9000?" }
 if (Responde $Kafka) { Ok "Kafka responde en $Kafka" }
 else { Fallo "Kafka no responde en $Kafka. ¿Está desplegado en Railway? ¿Es el TCP proxy del puerto 9092?" }
+if ($Registry -notmatch '^https://') { Fallo "Falta -Registry https://... (el dominio de wm-registry en Railway)." }
+try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 $Registry | Out-Null; Ok "WM_Registry responde en $Registry" }
+catch { Fallo "WM_Registry no responde en $Registry. ¿Está desplegado? ¿Es su dominio de Railway?" }
+# La clave de API no va escrita en la orden de docker: '-e WM_REGISTRY_API_KEY'
+# copia la variable de esta ventana (las ventanas que se abren la heredan).
+if (-not $env:WM_REGISTRY_API_KEY) {
+    $env:WM_REGISTRY_API_KEY = Read-Host 'Clave de API de WM_Registry (WM_REGISTRY_API_KEY)'
+    if (-not $env:WM_REGISTRY_API_KEY) { Fallo 'Sin la clave de API los Monitores no pueden darse de alta.' }
+}
+# IP real de este PC para la auditoría de CENTRAL (dentro de Docker el Monitor
+# solo vería la del contenedor). Es la de la tarjeta por la que sale a Internet
+# (la ruta por defecto con menor métrica; así no coge la de Hamachi o una VPN).
+$Ruta = Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue |
+        Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+$IpPc = if ($Ruta) { (Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $Ruta.ifIndex |
+                      Select-Object -First 1).IPAddress }
+if ($IpPc) { Ok "IP de este PC: $IpPc" } else { Aviso 'No se sabe la IP de este PC: el Monitor la calculará.' }
 
 # --------------------------------- Código ------------------------------------
 # Si el script está en scripts\ del repo, usa ese repo. Si no, lo descarga.
@@ -196,11 +221,13 @@ foreach ($item in $Estaciones) {
     docker rm -f "$c-m" "$c-e" *> $null       # por si quedaba una de antes
 
     Info "$id ($ubic)"
-    # 1) Monitor, en su ventana
-    Abrir "$id · Monitor" ("docker run -it --rm --name $c-m --network $Red wm-ws-m " +
-        "$PuertoEngine $(Q $Central) $id --ubicacion $(Q $ubic)")
+    # 1) Monitor, en su ventana. Su volumen guarda el token de WM_Registry.
+    $ip = if ($IpPc) { " --ip $IpPc" } else { '' }
+    Abrir "$id · Monitor" ("docker run -it --rm --name $c-m --network $Red -v wm-${c}m:/datos " +
+        "-e WM_REGISTRY_API_KEY wm-ws-m $PuertoEngine $(Q $Central) $id " +
+        "--ubicacion $(Q $ubic) --registry $(Q $Registry)$ip")
     if (EsperarLog "$c-m" 'Autenticado en CENTRAL' 60) { Ok 'Monitor autenticado en CENTRAL' }
-    else { Aviso "El Monitor de $id no se ha autenticado en 60 s: mira su ventana." }
+    else { Aviso "El Monitor de $id no se ha autenticado en 60 s. Si es la primera vez, pulsa 1 (alta) en su ventana." }
 
     # 2) Engine, en su ventana. El volumen guarda el riego en curso por si se cae.
     Abrir "$id · Engine" ("docker run -it --rm --name $c-e --network $Red -v wm-${c}:/datos wm-ws-e " +

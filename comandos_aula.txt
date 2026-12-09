@@ -213,7 +213,10 @@ docker network create wm
 
 Una estacion (PC 1): primero el Monitor y, en otra ventana, su Engine:
 
-docker run -it --rm --name ws01-m --network wm wm-ws-m 9100 yamanote.proxy.rlwy.net:24727 WS-01 --ubicacion "River Park"
+docker run -it --rm --name ws01-m --network wm -v wm-ws01m:/datos -e WM_REGISTRY_API_KEY wm-ws-m 9100 yamanote.proxy.rlwy.net:24727 WS-01 --ubicacion "River Park" --registry https://REGISTRY --ip IP_DEL_PC
+
+   (Release 2: antes, $env:WM_REGISTRY_API_KEY = "la clave" en esa ventana.
+    La primera vez, opcion 1 del menu del Monitor para darse de alta.)
 docker run -it --rm --name ws01-e --network wm -v wm-ws01:/datos wm-ws-e thomas.proxy.rlwy.net:37949 ws01-m:9100
 
 Un operario con menu manual (PC 2):

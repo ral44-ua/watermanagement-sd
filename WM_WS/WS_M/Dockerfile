@@ -1,38 +1,34 @@
-# Imagen de WM_WS_M (Monitor de una Watering Station).
+# Imagen del Monitor de una WS (WM_WS_M).
 #
-# Se construye desde la RAÍZ del repo, porque necesita también common/:
+# Se construye desde la RAÍZ del repo (necesita common/ y certs/):
 #     docker build -f WM_WS/WS_M/Dockerfile -t wm-ws-m .
-#
-# Ejecutar (los argumentos son los mismos que con python -m):
-#     docker network create wm                      (una vez por PC)
-#     docker run -it --rm --name ws04-m --network wm -p 9100:9100 \
-#         wm-ws-m 9100 <ip_central:puerto> WS-04 --ubicacion "River Park"
-#
-#   --name ws04-m   el Engine de esta WS se conecta a "ws04-m:9100"
-#   --network wm    red de Docker compartida con el Engine
-#   -p 9100:9100    solo si el Engine va a correr FUERA de Docker
-#   -it             para ver los mensajes en la terminal y parar con Ctrl+C
+# Ejecutar (con -it: tiene menú). El volumen guarda el token de WM_Registry,
+# para que al relanzar el Monitor se autentique solo:
+#     docker run -it --rm --name ws04-m --network wm -v wm-ws04m:/datos \
+#         -e WM_REGISTRY_API_KEY wm-ws-m 9100 CENTRAL WS-04 \
+#         --ubicacion "River Park" --registry https://REGISTRY --ip IP_DEL_PC
+# "-e WM_REGISTRY_API_KEY" sin valor copia la variable del PC: la clave no
+# aparece escrita en la orden.
 
 FROM python:3.12-slim
 
-# Los print salen al momento; sin carpetas __pycache__.
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    WM_ESTADO_DIR=/datos \
+    WM_CERT_CENTRAL=/app/certs/central.crt
 
 WORKDIR /app
 
-# El Monitor solo usa sockets (no Kafka), pero se instala requirements.txt
-# igual que en los demás módulos: es pequeño y así todas las imágenes son iguales.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY common/ common/
+COPY certs/ certs/
 COPY WM_WS/__init__.py WM_WS/__init__.py
 COPY WM_WS/WS_M/ WM_WS/WS_M/
 
-# Puerto donde espera a su Engine (informativo: el real es el primer argumento).
+RUN mkdir -p /datos
+
 EXPOSE 9100
 
-# ENTRYPOINT + argumentos de "docker run": todo se parametriza al arrancar,
-# sin reconstruir la imagen.
 ENTRYPOINT ["python", "-m", "WM_WS.WS_M.WM_WS_M"]
