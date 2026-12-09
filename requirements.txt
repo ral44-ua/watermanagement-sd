@@ -4,3 +4,5 @@
 confluent-kafka==2.16.0
 # Cifrado AES-256-GCM entre CENTRAL y las WS (common/cifrado.py).
 cryptography==50.0.2
+# API REST de WM_Registry.
+flask==3.1.3

@@ -143,6 +143,47 @@ requirements.txt
 
 ---
 
+## 2b. Servicio `wm-registry` (Release 2)
+
+1. **+ Create → GitHub Repo** → el mismo repositorio. Nombre: `wm-registry`.
+2. **Variables** (*Raw Editor*):
+
+   ```
+   RAILWAY_DOCKERFILE_PATH=WM_Registry/Dockerfile
+   PORT=8443
+   WM_REGISTRY_API_KEY=pon-aqui-una-clave-larga
+   WM_TOKEN_SECRET=pon-aqui-un-secreto-de-32-caracteres-o-mas
+   WM_TOKEN_DURACION_S=3600
+   ```
+
+   - `WM_REGISTRY_API_KEY`: la que envían el Monitor y Postman en la cabecera
+     `Authorization: Bearer ...`. Sin ella, Registry no arranca.
+   - `WM_TOKEN_SECRET`: firma los tokens. **CENTRAL tiene que tener el mismo
+     valor** (variable `WM_TOKEN_SECRET` en `wm-central`) para poder
+     comprobarlos. Mínimo 32 caracteres.
+   - Las claves no van en el código ni en el repositorio: solo aquí.
+3. **Volumen:** *Attach Volume* → mount path **`/data`** (la BD es
+   `/data/wm_registry.db`).
+4. **Red:** *Settings → Networking → Generate Domain* → puerto **8443**. Te da
+   `https://algo.up.railway.app`: es la **dirección de WM_Registry**. Railway
+   pone el certificado: la conexión ya es HTTPS.
+5. **Watch Paths** (para que no se redespliegue con cada cambio de otro
+   módulo):
+   ```
+   WM_Registry/**
+   common/**
+   requirements.txt
+   ```
+6. Comprobar desde el PC (Git Bash):
+   ```bash
+   curl https://algo.up.railway.app/
+   curl -X PUT https://algo.up.railway.app/ws/WS-04 -H "Authorization: Bearer <clave>" -H "Content-Type: application/json" -d '{"ubicacion":"River Park"}'
+   ```
+   El primero responde `{"ok":true,"servicio":"WM_Registry"}`; el segundo, el
+   token. En Postman: *Authorization → Bearer Token* y *Body → raw → JSON*.
+
+---
+
 ## 3. Laboratorio: conectar las estaciones y los operarios
 
 Con las dos direcciones de Railway (ejemplo):
