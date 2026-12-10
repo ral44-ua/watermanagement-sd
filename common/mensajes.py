@@ -98,6 +98,37 @@ def activate(ws_id) -> dict:
     return m
 
 
+def parada_clima(ws_id) -> dict:
+    """Release 2: alerta climática (helada o lluvia) en la zona de la WS.
+    Si está regando, el riego termina con normalidad; después la WS queda
+    fuera de servicio hasta FIN_CLIMA. Es distinto de BLOCK, que corta el
+    riego al momento y que solo quita un ACTIVATE."""
+    m = _base("PARADA_CLIMA")
+    m.update(ws_id=ws_id)
+    return m
+
+
+def fin_clima(ws_id) -> dict:
+    """Release 2: se cancela la alerta climática; la WS vuelve a servicio."""
+    m = _base("FIN_CLIMA")
+    m.update(ws_id=ws_id)
+    return m
+
+
+# ---------------------------------------------------------------------------
+# LATIDO (Release 2), en los dos sentidos, cada 5 s y cifrado con la clave de
+# la WS: CENTRAL -> Engine por wm.ws.commands, Engine -> CENTRAL por
+# wm.ws.telemetry. Sirve para saber que el otro sigue vivo y que las claves
+# coinciden aunque no haya riegos ("mensajes no comprensibles"). El "ts" del
+# de CENTRAL le da su hora al Engine (antes la sacaba de wm.ws.status, que va
+# sin cifrar porque es de los FO).
+# ---------------------------------------------------------------------------
+def latido(ws_id) -> dict:
+    m = _base("LATIDO")
+    m.update(ws_id=ws_id)
+    return m
+
+
 # ---------------------------------------------------------------------------
 # wm.ws.telemetry  (Engine -> CENTRAL)
 # ---------------------------------------------------------------------------

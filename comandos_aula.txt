@@ -68,7 +68,8 @@ cada Monitor y otra por cada Engine. Al terminar tiene que poner
 "Estaciones en marcha" y en el panel web salen en VERDE.
 
 En la ventana de cada Engine:
-   k = averia on/off    p = parar riego    r = pedir riego    q = salir
+   k = averia on/off    c = alterar/restaurar clave    p = parar riego
+   r = pedir riego      q = salir
 
 
 ---------------------------------------------------------------------

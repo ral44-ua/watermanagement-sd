@@ -138,7 +138,7 @@ Estados de una WS: Disponible (verde), Regando (verde parpadeante), Fuga
 | **Monitor** | CENTRAL marca la WS como Desconectada (socket cerrado o 5 s sin ALIVE) y corta el riego. El Engine muestra **AVERIADA**, corta su riego y rechaza riegos (también los manuales) hasta que el Monitor vuelve. |
 | **Engine** | El Monitor avisa de FUGA y CENTRAL cierra el riego con la última telemetría y avisa al operario. El Engine guarda el riego en curso en disco (`riego_WS-04.json`, en el volumen `/datos`); al volver a lanzarlo, **envía el estado final** y CENTRAL corrige los totales. |
 | **FO** | El riego sigue. Al relanzar el FO **con el mismo ID**, recibe los avisos que se perdió (el RESUMEN), marcados como `[PENDIENTE]`. Tarda unos 10 s en reengancharse a Kafka si se cerró de golpe (ver abajo). |
-| **CENTRAL** | Las WS terminan su riego. El Monitor muestra que no puede conectar y reintenta cada 3 s. El FO y el Engine muestran **"Imposible conectar con WM_Central"** (no llega el estado de la red en 15 s) y no envían peticiones. Al volver, CENTRAL recupera el riego que siguiera en marcha (lo "adopta" con la telemetría) o lo guarda si terminó mientras estaba caída, y manda el RESUMEN: **no se pierde ningún riego**. |
+| **CENTRAL** | Las WS terminan su riego. El Monitor muestra que no puede conectar y reintenta cada 3 s. El FO y el Engine muestran **"Imposible conectar con WM_Central"** (en 15 s no llega el estado de la red al FO, ni el LATIDO al Engine) y no envían peticiones. Al volver, CENTRAL recupera el riego que siguiera en marcha (lo "adopta" con la telemetría) o lo guarda si terminó mientras estaba caída, y manda el RESUMEN: **no se pierde ningún riego**. |
 
 **Relanzar tras un cierre brusco** (cerrar la ventana, `docker kill`): el
 programa no se despide de Kafka, y Kafka espera `session.timeout.ms` antes de
@@ -169,13 +169,20 @@ los mensajes anteriores):
    relee de ese riego es el `STARTED`).
 3. **`DENEGADA` en `wm.ws.commands`** (clave `ws_id`): cuando CENTRAL deniega
    un riego pedido desde la propia WS (`origen: "WS"`), se lo dice a su Engine.
-4. **El Engine también lee `wm.ws.status`**, solo para saber si CENTRAL
-   sigue viva.
+4. **Release 2: el Engine ya no lee `wm.ws.status`** (va sin cifrar). Sabe que
+   CENTRAL sigue viva, y su hora, por el `LATIDO` cifrado que CENTRAL le manda
+   cada 5 s por `wm.ws.commands`. El Engine también manda el suyo cada 5 s por
+   `wm.ws.telemetry`.
 5. **El FO lee `wm.fo.notifications` desde el último offset de su grupo**
    (antes saltaba al final), para recibir los avisos atrasados.
 6. **Operarios**: un `FO-<número>` desconocido se da de alta en su primera
    petición; un ID con otro formato se deniega.
 7. Motivo `DESCONEXION` en `FINISHED`: el Engine corta el riego al perder el Monitor.
+8. **Release 2: todo lo que va entre CENTRAL y el Engine va cifrado** con la
+   clave de la WS: sobre `{"v":1,"ws_id":"WS-04","datos":"<AES-256-GCM>"}`
+   (`common/cifrado.py`). Mensajes nuevos en `wm.ws.commands`: `LATIDO`,
+   `PARADA_CLIMA` y `FIN_CLIMA`. Motivo nuevo en `FINISHED`: `CLAVE_REVOCADA`.
+   Motivos nuevos en `START_REJECTED`: `SIN_CLAVE` y `ALERTA_CLIMA`.
 
 ## 6. Tests
 

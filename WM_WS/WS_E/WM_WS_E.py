@@ -1,5 +1,5 @@
 """
-WM_WS_E · Engine de una Watering Station (WS).
+WM_WS_E · Engine de una Watering Station (WS). Release 2.
 
 Uso (siempre desde la raíz del repositorio):
     python -m WM_WS.WS_E.WM_WS_E <ip_broker:puerto> <ip_monitor:puerto> [--estado CARPETA]
@@ -11,22 +11,31 @@ Qué hace:
   Sockets con el Monitor (R3):
     1. Se conecta:  ENQ -> ACK,  HELLO -> ID#WS-04. El Engine recibe su ID del Monitor.
     2. Contesta a cada HEALTH con OK#HEALTH o KO#HEALTH.
-  Kafka (R4):
-    3. Escucha las órdenes de CENTRAL en wm.ws.commands (solo las de su ID):
-       START, STOP, BLOCK y ACTIVATE.
-    4. Con START abre la válvula: publica STARTED, una TELEMETRIA por segundo y,
+    3. Recibe del Monitor la clave de cifrado de la WS (CLAVE#<clave>), que el
+       Monitor obtiene al autenticarse en CENTRAL, o SINCLAVE si CENTRAL la revoca.
+  Kafka (todo cifrado con la clave de la WS, AES-256-GCM, common/cifrado.py):
+    4. Escucha las órdenes de CENTRAL en wm.ws.commands (solo las de su ID):
+       START, STOP, BLOCK, ACTIVATE, PARADA_CLIMA, FIN_CLIMA y LATIDO.
+    5. Con START abre la válvula: publica STARTED, una TELEMETRIA por segundo y,
        al acabar, FINISHED. Si no puede regar, publica START_REJECTED.
+    6. LATIDO cada 5 s en los dos sentidos. El de CENTRAL dice que está viva y
+       trae su hora. Si no se puede descifrar: "Mensajes con WM_Central no
+       comprensibles" (las claves no coinciden).
+    7. Sin clave no se puede regar. Si la clave se revoca regando, se corta el
+       riego y su FINISHED sale cuando llegue la clave nueva (queda en disco).
+    8. PARADA_CLIMA: el riego en curso termina con normalidad y después la WS
+       queda fuera de servicio hasta FIN_CLIMA.
   Resiliencia (guía de corrección):
     5. Sin Monitor la estación queda AVERIADA: corta el riego en curso y no
        acepta riegos (ni de CENTRAL ni manuales) hasta que el Monitor vuelva.
     6. Mientras riega, guarda el riego en disco cada segundo (riego_WS-04.json
        en --estado). Si el Engine se cae, al volver a arrancar envía el estado
        final de ese riego a CENTRAL: lo regado no se pierde.
-    7. Lee también wm.ws.status: si CENTRAL deja de publicar el estado de la
-       red, avisa "Imposible conectar con WM_Central".
-    8. Si CENTRAL deniega un riego pedido desde la propia WS, lo muestra.
+    Si CENTRAL deja de mandar LATIDO 15 s, avisa "Imposible conectar con WM_Central".
+    Si CENTRAL deniega un riego pedido desde la propia WS, lo muestra.
   Menú de teclado:
     k = simular/reparar avería (si está regando, cierra la válvula: FINISHED con FUGA)
+    c = alterar/restaurar la clave de cifrado (para probar "mensajes no comprensibles")
     p = parar el riego (FINISHED con MANUAL)
     r = pedir un riego desde la propia estación (SOLICITUD_RIEGO con origen "WS")
     q = salir
@@ -36,7 +45,8 @@ Hilos:
   - hilo_salud: socket con el Monitor.
   - hilo_ordenes: consumidor Kafka de wm.ws.commands.
   - hilo_riego: uno por riego, solo mientras dura.
-El estado compartido (estado_ok, bloqueada, riego actual) lo tocan varios hilos:
+  - hilo_latido: LATIDO a CENTRAL cada 5 s.
+El estado compartido (estado_ok, bloqueada, clave, riego actual) lo tocan varios hilos:
 todo acceso va dentro de self.lock.
 Un Producer de Kafka se puede compartir entre hilos; un Consumer no (por eso solo
 lo usa hilo_ordenes, que es quien lo crea).
@@ -55,12 +65,14 @@ from confluent_kafka import OFFSET_END
 
 from common import kafka_utils as ku
 from common import mensajes as m
+from common.cifrado import ErrorCifrado, abrir_sobre, cerrar_sobre, generar_clave
 from common.protocol import ACK, ENQ, enviar_trama, leer_byte, peticion, recibir_trama
 from common.utilidades import VigiaCentral, ip_puerto, log   # mismas utilidades que el Monitor
 
 TIMEOUT_MONITOR = 5          # s sin recibir HEALTH (llega cada 1 s) = Monitor perdido
 ESPERA_RECONEXION = 3        # s entre intentos de conexión con el Monitor
 CAUDAL_MIN, CAUDAL_MAX = 9.0, 12.0   # L/min que "mide" el caudalímetro simulado
+INTERVALO_LATIDO = 5         # s entre LATIDO a CENTRAL (contrato)
 
 
 def saltar_al_final(consumer, particiones) -> None:
@@ -81,7 +93,7 @@ class RelojCentral:
 
     CENTRAL descarta las peticiones cuyo "ts" tiene más de 30 s según SU
     reloj. Si el de este PC va atrasado, las peticiones del menú 'r' llegarían
-    "viejas". CENTRAL publica su hora cada 5 s en el estado de la red; con ella
+    "viejas". CENTRAL manda su hora cada 5 s en el LATIDO (cifrado); con ella
     se calcula el desfase (hora de CENTRAL - hora de este PC) y las peticiones
     se sellan con la hora de CENTRAL.
 
@@ -142,7 +154,7 @@ class Engine:
         # producer se puede pasar desde fuera para los tests (uno falso).
         self.producer = producer or ku.crear_producer(broker)
         self.dir_estado = dir_estado        # carpeta del fichero del riego en curso
-        self.vigia = VigiaCentral()         # ¿CENTRAL sigue publicando el estado?
+        self.vigia = VigiaCentral()         # ¿CENTRAL sigue mandando LATIDO?
         self.reloj = RelojCentral()         # hora de CENTRAL, para sellar las peticiones
 
         self.lock = threading.Lock()
@@ -153,6 +165,12 @@ class Engine:
         # corrección, caso "cae el Monitor"). Sin Monitor nadie vigila la salud
         # del Engine ni avisa a CENTRAL, así que no es seguro regar.
         self.monitor_ok = True
+        self.parada_clima = False           # True entre PARADA_CLIMA y FIN_CLIMA
+        # Clave AES de la WS (la da CENTRAL al Monitor y el Monitor nos la pasa).
+        # None = sin clave: no se puede hablar con CENTRAL ni regar.
+        self.clave = None
+        self.clave_buena = None             # guardada mientras la clave está alterada ('c')
+        self.error_cifrado = False          # para avisar solo en los cambios
         self.saliendo = threading.Event()   # avisa a hilo_ordenes de que hay que terminar
 
     # ----------------------------- Monitor (sockets) -----------------------------
@@ -193,8 +211,16 @@ class Engine:
             try:
                 while True:
                     texto = recibir_trama(sock)
+                    if texto.startswith("CLAVE#"):
+                        self.recibir_clave(texto[len("CLAVE#"):])
+                        continue
+                    if texto == "SINCLAVE":
+                        self.quitar_clave()
+                        continue
                     if texto != "HEALTH":
-                        log(f"[AVISO] Mensaje desconocido del Monitor: {texto}")
+                        # Solo el tipo: nunca se escribe en el log algo que
+                        # pudiera llevar una clave.
+                        log(f"[AVISO] Mensaje desconocido del Monitor: {texto.split('#')[0]}")
                         continue
                     # Se lee el estado con el lock y se suelta ANTES de enviar:
                     # enviar puede tardar (red lenta) y no queremos bloquear a nadie.
@@ -224,13 +250,73 @@ class Engine:
             self.monitor_ok = True
         log("[OK] Monitor recuperado: la estación vuelve a admitir riegos")
 
+    # ----------------------------- Clave de cifrado -----------------------------
+
+    def recibir_clave(self, clave: str) -> None:
+        """El Monitor se ha autenticado en CENTRAL y nos pasa la clave de la WS."""
+        with self.lock:
+            nueva = clave != self.clave
+            self.clave, self.clave_buena = clave, None    # una clave nueva quita la alterada
+        if nueva:
+            log("[CLAVE] Clave de cifrado recibida del Monitor: mensajes con CENTRAL cifrados")
+        # Si un riego se quedó sin enviar (se revocó la clave regando, o el
+        # Engine se cayó), ahora ya se puede mandar su FINISHED.
+        self.recuperar_riego_pendiente()
+
+    def quitar_clave(self) -> None:
+        """CENTRAL ha revocado la clave (restaurar claves): la WS queda fuera de
+        servicio. Sin clave no se puede publicar nada que CENTRAL entienda, así
+        que el riego en curso se corta y se queda en disco: su FINISHED sale
+        cuando llegue la clave nueva (igual que cuando se cae el Engine)."""
+        with self.lock:
+            if self.clave is None and self.clave_buena is None:
+                return
+            self.clave = self.clave_buena = None
+            regaba = self._parar_riego("CLAVE_REVOCADA")
+        log("[CLAVE] CENTRAL ha revocado la clave: FUERA DE SERVICIO hasta que el "
+            "Monitor se autentique de nuevo (opción 3 del Monitor)")
+        if regaba:
+            log("[CLAVE] Riego cortado. Se enviará su estado final con la clave nueva")
+
+    def alternar_clave(self) -> None:
+        """Opción 'c': cambia la clave por una aleatoria (CENTRAL no entenderá
+        nuestros mensajes ni nosotros los suyos) o vuelve a la buena."""
+        with self.lock:
+            if self.clave is None:
+                aviso = "No hay clave que alterar: el Monitor no se ha autenticado"
+            elif self.clave_buena is None:
+                self.clave_buena, self.clave = self.clave, generar_clave()
+                aviso = ("[CLAVE] Clave ALTERADA: CENTRAL no entenderá los mensajes de "
+                         "esta WS. Pulsa 'c' otra vez para restaurarla")
+            else:
+                self.clave, self.clave_buena = self.clave_buena, None
+                aviso = "[CLAVE] Clave RESTAURADA"
+        log(aviso)
+
+    def aviso_cifrado(self, hay_error: bool) -> None:
+        """Avisa solo en los cambios, no con cada mensaje."""
+        if hay_error and not self.error_cifrado:
+            log("[ERROR] Mensajes con WM_Central no comprensibles")
+        elif not hay_error and self.error_cifrado:
+            log("[OK] Los mensajes con WM_Central vuelven a ser comprensibles")
+        self.error_cifrado = hay_error
+
     # ----------------------------- Kafka: publicar -----------------------------
 
-    def publicar(self, topic: str, mensaje: dict) -> None:
-        """Todo lo que publica el Engine lleva como clave su ID.
+    def publicar(self, topic: str, mensaje: dict) -> bool:
+        """Publica el mensaje cifrado con la clave de la WS. Devuelve False si
+        no hay clave (no se envía nada: CENTRAL no lo entendería).
+
+        Todo lo que publica el Engine lleva como clave de Kafka su ID.
         Misma clave = misma partición = Kafka respeta el orden: CENTRAL nunca
         recibirá un FINISHED antes que el STARTED del mismo riego."""
-        ku.enviar(self.producer, topic, self.ws_id, mensaje)
+        with self.lock:
+            clave = self.clave
+        if clave is None:
+            return False
+        ku.enviar(self.producer, topic, self.ws_id,
+                  cerrar_sobre(clave, self.ws_id, topic, mensaje))
+        return True
 
     # ----------------------------- Riego -----------------------------
 
@@ -248,6 +334,10 @@ class Engine:
                 return "ENGINE_KO"
             if self.bloqueada:
                 return "BLOQUEADA"
+            if self.parada_clima:
+                return "ALERTA_CLIMA"
+            if self.clave is None:
+                return "SIN_CLAVE"
             if self.riego is not None:
                 return "YA_REGANDO"
             riego = self.riego = Riego(req_id, duracion_s, fo_id, origen)
@@ -298,12 +388,16 @@ class Engine:
         with self.lock:
             riego.parar.set()               # desde aquí, _parar_riego() ya no cambia el motivo
             motivo = riego.motivo or "TIEMPO"
-        self.publicar(m.T_TELEMETRY, m.finished(
-            riego.req_id, self.ws_id, motivo, round(volumen, 2), segundos,
-            riego.fo_id, riego.origen))
-        # FINISHED ya ha salido (enviar() espera la confirmación de Kafka):
-        # el fichero ya no hace falta.
-        self.borrar_riego_guardado()
+        if self.publicar(m.T_TELEMETRY, m.finished(
+                riego.req_id, self.ws_id, motivo, round(volumen, 2), segundos,
+                riego.fo_id, riego.origen)):
+            # FINISHED ya ha salido (enviar() espera la confirmación de Kafka):
+            # el fichero ya no hace falta.
+            self.borrar_riego_guardado()
+        else:
+            # Sin clave (revocada): el riego queda pendiente en disco, con su
+            # motivo, y recibir_clave() lo enviará cuando llegue la clave nueva.
+            self.dejar_pendiente(riego, volumen, segundos, motivo)
         # Se libera la válvula DESPUÉS de publicar FINISHED: así el STARTED de un
         # riego nuevo nunca puede salir antes que el FINISHED de este.
         with self.lock:
@@ -316,15 +410,21 @@ class Engine:
     # ya se haya regado y, cuando se recupere, debe ser capaz de enviar el
     # estado final del riego realizado". Lo que está en memoria se pierde al
     # caerse el programa; lo que está en disco, no.
+    #
+    # Dos ficheros, en --estado (el volumen /datos en Docker):
+    #   riego_WS-04.json      el riego EN CURSO, reescrito cada segundo.
+    #   pendiente_WS-04.json  un riego YA TERMINADO cuyo FINISHED aún no se ha
+    #                         podido enviar (se cayó el Engine o se revocó la
+    #                         clave). Sale en cuanto haya clave.
+    # Van separados para que un riego nuevo nunca pise uno pendiente.
 
     def ruta_riego(self) -> str:
         return os.path.join(self.dir_estado, f"riego_{self.ws_id}.json")
 
-    def guardar_riego(self, riego: Riego, volumen: float, segundos: int) -> None:
-        datos = {"req_id": riego.req_id, "ws_id": self.ws_id, "fo_id": riego.fo_id,
-                 "origen": riego.origen, "duracion_s": riego.duracion_s,
-                 "volumen_l": round(volumen, 2), "segundos": segundos}
-        ruta = self.ruta_riego()
+    def ruta_pendiente(self) -> str:
+        return os.path.join(self.dir_estado, f"pendiente_{self.ws_id}.json")
+
+    def _escribir(self, ruta: str, datos: dict) -> None:
         temporal = ruta + ".tmp"
         try:
             # Se escribe en un fichero aparte y luego se renombra: os.replace
@@ -336,34 +436,76 @@ class Engine:
         except OSError as e:
             log(f"[AVISO] No se puede guardar el riego en {ruta} ({e})")
 
-    def borrar_riego_guardado(self) -> None:
+    @staticmethod
+    def _borrar(ruta: str) -> None:
         try:
-            os.remove(self.ruta_riego())
+            os.remove(ruta)
         except FileNotFoundError:
             pass
         except OSError as e:
-            log(f"[AVISO] No se puede borrar {self.ruta_riego()} ({e})")
+            log(f"[AVISO] No se puede borrar {ruta} ({e})")
 
-    def recuperar_riego_pendiente(self) -> "dict | None":
-        """Al arrancar: si quedó un riego a medias (el Engine se cayó regando),
-        envía su FINISHED con lo que se llegó a regar. Motivo FUGA: un Engine
-        caído es una avería (tabla Monitor_OK y Engine_KO de la guía).
-        Devuelve los datos recuperados (o None si no había nada)."""
+    def _datos_riego(self, riego: Riego, volumen: float, segundos: int) -> dict:
+        return {"req_id": riego.req_id, "ws_id": self.ws_id, "fo_id": riego.fo_id,
+                "origen": riego.origen, "duracion_s": riego.duracion_s,
+                "volumen_l": round(volumen, 2), "segundos": segundos}
+
+    def guardar_riego(self, riego: Riego, volumen: float, segundos: int) -> None:
+        self._escribir(self.ruta_riego(), self._datos_riego(riego, volumen, segundos))
+
+    def borrar_riego_guardado(self) -> None:
+        self._borrar(self.ruta_riego())
+
+    def dejar_pendiente(self, riego: Riego, volumen: float, segundos: int,
+                        motivo: str) -> None:
+        """El riego ha terminado pero su FINISHED no se puede enviar (sin clave)."""
+        datos = self._datos_riego(riego, volumen, segundos)
+        datos["motivo"] = motivo
+        self._escribir(self.ruta_pendiente(), datos)
+        self.borrar_riego_guardado()
+
+    def preparar_riego_caido(self) -> None:
+        """Al arrancar (todavía sin clave): si quedó un riego en curso, es que
+        el Engine se cayó regando. Pasa a pendiente con motivo FUGA (un Engine
+        caído es una avería, tabla Monitor_OK y Engine_KO de la guía)."""
         ruta = self.ruta_riego()
         try:
             with open(ruta, encoding="utf-8") as f:
                 datos = json.load(f)
         except FileNotFoundError:
-            return None
+            return
         except (OSError, ValueError) as e:
             log(f"[AVISO] Fichero de riego {ruta} ilegible, se descarta ({e})")
             self.borrar_riego_guardado()
-            return None
-        self.publicar(m.T_TELEMETRY, m.finished(
-            datos["req_id"], self.ws_id, "FUGA", datos["volumen_l"], datos["segundos"],
-            datos.get("fo_id"), datos.get("origen")))
+            return
+        datos["motivo"] = "FUGA"
+        self._escribir(self.ruta_pendiente(), datos)
         self.borrar_riego_guardado()
-        log(f"[RECUPERADO] Riego {datos['req_id'][:8]} interrumpido por la caída del Engine: "
+        log(f"[RECUPERADO] Riego {str(datos.get('req_id'))[:8]} interrumpido por la caída "
+            "del Engine: su estado final se enviará en cuanto haya clave de cifrado")
+
+    def recuperar_riego_pendiente(self) -> "dict | None":
+        """Con clave: envía el FINISHED del riego pendiente, si lo hay.
+        Devuelve sus datos (o None si no había nada o no se pudo enviar)."""
+        ruta = self.ruta_pendiente()
+        try:
+            with open(ruta, encoding="utf-8") as f:
+                datos = json.load(f)
+            fin = m.finished(datos["req_id"], self.ws_id, datos["motivo"],
+                             datos["volumen_l"], datos["segundos"],
+                             datos.get("fo_id"), datos.get("origen"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log(f"[AVISO] Fichero {ruta} ilegible, se descarta ({e!r})")
+            self._borrar(ruta)
+            return None
+        if not self.publicar(m.T_TELEMETRY, fin):
+            return None                 # sin clave: se intentará con la siguiente
+        self._borrar(ruta)
+        causa = ("la caída del Engine" if datos["motivo"] == "FUGA"
+                 else "la revocación de la clave")
+        log(f"[RECUPERADO] Riego {datos['req_id'][:8]} interrumpido por {causa}: "
             f"{datos['volumen_l']:.2f} L en {datos['segundos']} s. Estado final enviado a CENTRAL")
         return datos
 
@@ -372,10 +514,10 @@ class Engine:
     def hilo_ordenes(self) -> None:
         """Consume wm.ws.commands. group.id propio (wm-engine-WS-04): cada Engine
         recibe TODOS los mensajes del topic y se queda solo con los de su clave."""
-        # Dos topics con un solo consumidor: las órdenes (wm.ws.commands) y el
-        # estado de la red (wm.ws.status), que solo se usa para saber si
-        # CENTRAL sigue viva (VigiaCentral).
-        topics = [m.T_COMMANDS, m.T_STATUS]
+        # Solo wm.ws.commands. En la Release 1 se leía también wm.ws.status
+        # para saber si CENTRAL vivía; ese topic va sin cifrar (es de los FO),
+        # así que ahora se usa el LATIDO cifrado que CENTRAL manda a cada WS.
+        topics = [m.T_COMMANDS]
         consumer = ku.crear_consumer(self.broker, f"wm-engine-{self.ws_id}", topics)
         # "latest" solo se aplica si el grupo NO tiene una posición guardada, pero
         # Kafka guarda la posición sola (auto commit). Al reiniciar el Engine,
@@ -404,26 +546,43 @@ class Engine:
             if msg.error():
                 log(f"[AVISO] Kafka: {msg.error()}")
                 continue
-            if msg.topic() == m.T_STATUS:
-                if ku.es_para_mi(msg, m.KEY_RED):
-                    self.vigia.latido()         # CENTRAL está viva
-                    try:
-                        self.reloj.ajustar(ku.leer(msg).get("ts"))   # y trae su hora
-                    except (ValueError, AttributeError):
-                        pass                    # estado mal formado: no se ajusta
-                continue
             if not ku.es_para_mi(msg, self.ws_id):
                 continue
+            orden = self.descifrar(msg)
+            if orden is None:
+                continue
             try:
-                self.atender_orden(ku.leer(msg))
+                self.atender_orden(orden)
             except (ValueError, KeyError, TypeError) as e:
-                # JSON roto o sin un campo (p. ej. escrito a mano en la consola):
-                # se ignora ese mensaje en vez de dejar que muera el hilo.
+                # Sin un campo o con un tipo raro: se ignora ese mensaje en vez
+                # de dejar que muera el hilo.
                 log(f"[AVISO] Orden mal formada, se ignora ({e!r})")
+
+    def descifrar(self, msg) -> "dict | None":
+        """Abre el sobre cifrado de un mensaje de CENTRAL. None si no se puede."""
+        with self.lock:
+            clave = self.clave
+        if clave is None:
+            return None                 # sin clave no se entiende nada: se ignora
+        # Llega algo de CENTRAL para nosotros: está viva, aunque no lo
+        # entendamos. Así, con claves distintas, el aviso es "no comprensibles"
+        # y no "imposible conectar".
+        self.vigia.latido()
+        try:
+            orden = abrir_sobre(clave, self.ws_id, m.T_COMMANDS, ku.leer(msg))
+        except (ErrorCifrado, ValueError):
+            # Clave distinta, mensaje en claro o JSON roto: no comprensible.
+            self.aviso_cifrado(True)
+            return None
+        self.aviso_cifrado(False)
+        return orden
 
     def atender_orden(self, orden: dict) -> None:
         tipo = orden["tipo"]
-        if tipo == "START":
+        if tipo == "LATIDO":
+            self.reloj.ajustar(orden.get("ts"))     # trae la hora de CENTRAL
+
+        elif tipo == "START":
             req_id, duracion = orden["req_id"], orden["duracion_s"]
             if not isinstance(duracion, int) or duracion <= 0:
                 motivo = "DURACION_INVALIDA"
@@ -452,6 +611,21 @@ class Engine:
             with self.lock:
                 self.bloqueada = False
             log("[ORDEN] ACTIVATE: estación activada de nuevo")
+
+        elif tipo == "PARADA_CLIMA":
+            # A diferencia de BLOCK, el riego en curso NO se corta: el
+            # enunciado dice que "finalizará con normalidad". Solo se impide
+            # empezar otro.
+            with self.lock:
+                self.parada_clima = True
+                regando = self.riego is not None
+            log("[CLIMA] Alerta climática: FUERA DE SERVICIO" +
+                (" al terminar el riego en curso" if regando else ""))
+
+        elif tipo == "FIN_CLIMA":
+            with self.lock:
+                self.parada_clima = False
+            log("[CLIMA] Fin de la alerta climática: la estación vuelve a servicio")
 
         elif tipo == "DENEGADA":
             # Respuesta de CENTRAL a un riego pedido desde esta WS (opción 'r').
@@ -487,10 +661,16 @@ class Engine:
                 problema = "la estación está en KO"
             elif self.bloqueada:
                 problema = "la estación está fuera de servicio"
+            elif self.parada_clima:
+                problema = "la estación está fuera de servicio por alerta climática"
+            elif self.clave is None:
+                problema = "no hay clave de cifrado (el Monitor no está autenticado en CENTRAL)"
             elif self.riego is not None:
                 problema = "ya está regando"
             else:
                 problema = ""
+        if not problema and self.error_cifrado:
+            problema = "Mensajes con WM_Central no comprensibles"
         if not problema and not self.vigia.disponible():
             problema = "Imposible conectar con WM_Central"
         if problema:
@@ -517,11 +697,25 @@ class Engine:
                 salud = "AVERIADA (sin Monitor)"
             else:
                 salud = "OK" if self.estado_ok else "KO (avería)"
-            servicio = "FUERA DE SERVICIO" if self.bloqueada else "activa"
+            if self.bloqueada:
+                servicio = "FUERA DE SERVICIO"
+            elif self.parada_clima:
+                servicio = "FUERA DE SERVICIO (clima)"
+            else:
+                servicio = "activa"
             valvula = "REGANDO" if self.riego else "válvula cerrada"
-        central = "" if self.vigia.disponible() else " · SIN CENTRAL"
-        log(f"--- WM_WS_E · {self.ws_id} · Salud: {salud} · {servicio} · {valvula}{central} ---")
-        log("    k = avería on/off   p = parar riego   r = pedir riego   q = salir   (y Enter)")
+            if self.clave is None:
+                clave = "SIN CLAVE"
+            else:
+                clave = "clave ALTERADA" if self.clave_buena else "clave OK"
+        if self.error_cifrado:
+            central = " · MENSAJES NO COMPRENSIBLES"
+        else:
+            central = "" if self.vigia.disponible() else " · SIN CENTRAL"
+        log(f"--- WM_WS_E · {self.ws_id} · Salud: {salud} · {servicio} · {valvula} · "
+            f"{clave}{central} ---")
+        log("    k = avería on/off   c = alterar/restaurar clave   p = parar riego   "
+            "r = pedir riego   q = salir   (y Enter)")
 
     def bucle_teclado(self) -> None:
         """input() y no msvcrt: msvcrt solo existe en Windows; input() vale en
@@ -531,6 +725,8 @@ class Engine:
             opcion = input().strip().lower()
             if opcion == "k":
                 self.alternar_estado()
+            elif opcion == "c":
+                self.alternar_clave()
             elif opcion == "p":
                 if not self.parar_riego("MANUAL"):
                     log("No hay ningún riego en marcha")
@@ -540,6 +736,14 @@ class Engine:
                 return
             elif opcion:
                 log(f"Opción desconocida: {opcion}")
+
+    # ----------------------------- LATIDO -----------------------------
+
+    def hilo_latido(self) -> None:
+        """LATIDO cifrado a CENTRAL cada 5 s, también sin riegos: así CENTRAL
+        sabe que el Engine vive y nota enseguida si las claves no coinciden."""
+        while not self.saliendo.wait(INTERVALO_LATIDO):
+            self.publicar(m.T_TELEMETRY, m.latido(self.ws_id))   # sin clave no sale
 
     # ----------------------------- Cierre -----------------------------
 
@@ -576,10 +780,12 @@ def main() -> None:
         # Primero el ID: sin él no sabemos qué órdenes de Kafka son nuestras.
         sock = engine.conectar_monitor()
         # Con el ID ya sabido: ¿quedó un riego a medias de una caída anterior?
-        engine.recuperar_riego_pendiente()
+        # Pasa a pendiente; su FINISHED sale al recibir la clave del Monitor.
+        engine.preparar_riego_caido()
         engine.vigia.arrancar(engine.saliendo)
         # daemon=True: estos hilos mueren cuando termina el principal.
         threading.Thread(target=engine.hilo_salud, args=(sock,), daemon=True).start()
+        threading.Thread(target=engine.hilo_latido, daemon=True).start()
         hilo_ordenes = threading.Thread(target=engine.hilo_ordenes, daemon=True)
         hilo_ordenes.start()
         try:

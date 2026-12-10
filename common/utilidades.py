@@ -33,12 +33,13 @@ class VigiaCentral:
     """Sabe si WM_Central está viva, sin hablar con ella directamente.
 
     El FO y el Engine solo hablan con Kafka, así que no ven un socket que se
-    cae. Pero CENTRAL publica ESTADO_RED en wm.ws.status cada 5 s: si pasan
+    cae. Pero CENTRAL publica cada 5 s ESTADO_RED en wm.ws.status (lo lee el
+    FO) y un LATIDO cifrado para cada WS (lo lee el Engine): si pasan
     SEG_SIN_CENTRAL segundos sin ninguno, la damos por caída. Con 15 s (tres
     publicaciones perdidas) un retraso puntual de Kafka no da falsas alarmas.
 
     Uso:
-      - latido(): cada vez que llega un ESTADO_RED.
+      - latido(): cada vez que llega un ESTADO_RED (FO) o un LATIDO (Engine).
       - disponible(): True si ha llegado uno hace menos de SEG_SIN_CENTRAL.
       - arrancar(): hilo que avisa por pantalla solo en los CAMBIOS
         (cae / vuelve), no cada segundo.

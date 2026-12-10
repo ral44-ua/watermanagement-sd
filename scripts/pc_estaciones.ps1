@@ -30,8 +30,8 @@
  Ver lo que haría, sin arrancar nada (no necesita Docker ni red):
    ... pc_estaciones.ps1 -Numero 5 -Simular
 
- En la ventana de cada Engine: k = avería on/off, p = parar riego,
- r = pedir riego, q = salir.
+ En la ventana de cada Engine: k = avería on/off, c = alterar/restaurar
+ la clave de cifrado, p = parar riego, r = pedir riego, q = salir.
 =============================================================================
 #>
 param(
@@ -238,7 +238,7 @@ foreach ($item in $Estaciones) {
 
 Write-Host ''
 Ok 'Estaciones en marcha: deberían salir en verde en el panel de CENTRAL.'
-Write-Host '   En la ventana de cada Engine: k = avería, p = parar riego, r = pedir riego, q = salir.'
+Write-Host '   En la ventana de cada Engine: k = avería, c = alterar/restaurar clave, p = parar riego, r = pedir riego, q = salir.'
 Write-Host '   Para pararlo todo:  powershell -ExecutionPolicy Bypass -File scripts\pc_estaciones.ps1 -Parar'
 if ($Generadas) {
     Write-Host ''
