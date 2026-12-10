@@ -49,7 +49,7 @@ def test_opcion_3_del_menu_lanza_un_fichero(tmp_path, monkeypatch):
     import WM_FO.WM_FO as wm_fo
     from tests.test_kafka_central import ProducerFalso
 
-    fo = wm_fo.FO("FO-12", "falso:9092", producer=ProducerFalso())
+    fo = wm_fo.FO("FO-12", "falso:9092", producer=ProducerFalso(), ip="10.0.0.1")
     lanzados = []
     monkeypatch.setattr(fo, "modo_fichero", lanzados.append)
     teclas = iter(["3", "  mis.txt  ", "3", "", "q"])

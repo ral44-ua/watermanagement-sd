@@ -38,7 +38,7 @@ class Reloj:
 
 
 def fo_de_prueba():
-    return wm_fo.FO("FO-12", "falso:9092", producer=ProducerFalso())
+    return wm_fo.FO("FO-12", "falso:9092", producer=ProducerFalso(), ip="10.0.0.1")
 
 
 # --------------------------------------------------------------- offsets
@@ -179,3 +179,18 @@ def test_engine_tiene_el_mismo_reloj():
     reloj.ajustar((datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
     ts = datetime.fromisoformat(reloj.ahora())
     assert abs((ts - datetime.now(timezone.utc)).total_seconds() - 3600) <= 2
+
+
+# ------------------------------------------------------- Release 2: IP del FO
+def test_la_peticion_lleva_la_ip_del_fo():
+    fo = wm_fo.FO("FO-12", "falso:9092", producer=ProducerFalso(), ip="192.168.1.77")
+    fo.vigia.latido()
+    assert fo.pedir_riego("WS-04", 10, "r1")
+    _, clave, peticion = fo.producer.enviados[-1]
+    assert clave == "WS-04" and peticion["ip"] == "192.168.1.77"
+    assert set(peticion) >= {"req_id", "origen", "fo_id", "ws_id", "duracion_s", "ip"}
+
+
+def test_sin_ip_se_calcula_hacia_el_broker():
+    fo = wm_fo.FO("FO-12", "127.0.0.1:9092", producer=ProducerFalso())
+    assert fo.ip == "127.0.0.1"

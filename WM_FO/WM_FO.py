@@ -45,7 +45,7 @@ from confluent_kafka import OFFSET_END
 
 from common import kafka_utils as ku
 from common import mensajes as m
-from common.utilidades import VigiaCentral, ip_puerto, log   # mismas utilidades que el Monitor y el Engine
+from common.utilidades import VigiaCentral, ip_local, ip_puerto, log   # mismas utilidades que el Monitor y el Engine
 
 PAUSA_ENTRE_PETICIONES = 4    # s entre una petición del fichero y la siguiente (enunciado)
 MARGEN_ESPERA = 60            # s de margen, además de la duración, antes de dar una petición por perdida
@@ -185,9 +185,14 @@ class RelojCentral:
 # ---------------------------------------------------------------------------
 
 class FO:
-    def __init__(self, fo_id: str, broker: str, producer=None):
+    def __init__(self, fo_id: str, broker: str, producer=None, ip: str = None):
         self.fo_id = fo_id
         self.broker = broker
+        # IP de este PC, para la auditoría de CENTRAL (va en cada petición).
+        # En Docker la pasa pc_operarios.ps1 con --ip; si no, se calcula
+        # hacia el broker de Kafka.
+        host, _, puerto = broker.rpartition(":")
+        self.ip = ip or ip_local((host, int(puerto)))
         # Un Producer se puede compartir entre hilos. Los tests pasan uno falso.
         self.producer = producer or ku.crear_producer(broker)
         # Hora de arranque (UTC, como el "ts" de los mensajes). Un aviso más
@@ -225,7 +230,7 @@ class FO:
         if not self.vigia.disponible():
             log(f"[ERROR] Imposible conectar con WM_Central: no se envía la petición para {ws_id}")
             return False
-        peticion = m.solicitud_riego(req_id, "FO", self.fo_id, ws_id, segundos)
+        peticion = m.solicitud_riego(req_id, "FO", self.fo_id, ws_id, segundos, self.ip)
         # La petición se sella con la hora de CENTRAL, no con la de este PC:
         # si nuestro reloj está mal, CENTRAL la descartaría por "vieja".
         peticion["ts"] = self.reloj.ahora()
@@ -408,11 +413,13 @@ def main() -> None:
     parser.add_argument("broker", type=ip_puerto, help="IP y puerto del broker Kafka (ip:puerto)")
     parser.add_argument("fo_id", type=id_fo, help="ID del operario, por ejemplo FO-12")
     parser.add_argument("--fichero", help="fichero de peticiones, una por línea: WS-04#30")
+    parser.add_argument("--ip", help="IP de este PC para la auditoría de CENTRAL "
+                                     "(por defecto se calcula)")
     args = parser.parse_args()
 
     broker = f"{args.broker[0]}:{args.broker[1]}"
-    fo = FO(args.fo_id, broker)
-    log(f"=== WM_FO · {args.fo_id} · broker Kafka {broker} ===")
+    fo = FO(args.fo_id, broker, ip=args.ip)
+    log(f"=== WM_FO · {args.fo_id} · IP {fo.ip} · broker Kafka {broker} ===")
 
     hilo = threading.Thread(target=fo.hilo_kafka, daemon=True)
     hilo.start()

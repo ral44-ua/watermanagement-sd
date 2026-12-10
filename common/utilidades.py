@@ -84,6 +84,21 @@ class VigiaCentral:
         threading.Thread(target=bucle, daemon=True).start()
 
 
+def ip_local(destino: tuple) -> str:
+    """IP de este equipo hacia 'destino' (ip, puerto). Para la auditoría de
+    CENTRAL: el Monitor la manda en el AUTH y el FO en cada petición.
+
+    Un socket UDP con connect() no envía nada: solo pregunta al sistema qué
+    IP usaría para llegar a 'destino'. Dentro de Docker da la del contenedor
+    (172.x); por eso los scripts de PowerShell pasan la del PC con --ip."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(destino)
+            return s.getsockname()[0]
+    except OSError:
+        return "desconocida"
+
+
 def crear_servidor(puerto: int) -> socket.socket:
     """Socket servidor que escucha en 'puerto' en todas las interfaces (0.0.0.0).
 

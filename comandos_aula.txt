@@ -222,8 +222,8 @@ docker run -it --rm --name ws01-e --network wm -v wm-ws01:/datos wm-ws-e thomas.
 
 Un operario con menu manual (PC 2):
 
-docker run -it --rm --name fo01 wm-fo thomas.proxy.rlwy.net:37949 FO-01
+docker run -it --rm --name fo01 wm-fo thomas.proxy.rlwy.net:37949 FO-01 --ip IP_DEL_PC
 
 Un operario con el fichero de ejemplo (PC 2):
 
-docker run -it --rm --name fo02 wm-fo thomas.proxy.rlwy.net:37949 FO-02 --fichero WM_FO/peticiones.txt
+docker run -it --rm --name fo02 wm-fo thomas.proxy.rlwy.net:37949 FO-02 --fichero WM_FO/peticiones.txt --ip IP_DEL_PC

@@ -50,15 +50,17 @@ def _base(tipo: str) -> dict:
 # ---------------------------------------------------------------------------
 # wm.requests  (FO o Engine -> CENTRAL)
 # ---------------------------------------------------------------------------
-def solicitud_riego(req_id, origen, fo_id, ws_id, duracion_s) -> dict:
+def solicitud_riego(req_id, origen, fo_id, ws_id, duracion_s, ip=None) -> dict:
     """Petición de riego.
 
     origen: "FO" si la pide un operario, "WS" si la pide la propia estación
     desde su menú. En ese último caso fo_id es None (en JSON: null).
+    ip (Release 2): IP del PC del operario, para la auditoría de CENTRAL. En
+    las de la WS va None: CENTRAL ya conoce su IP por el AUTH del Monitor.
     """
     m = _base("SOLICITUD_RIEGO")
     m.update(req_id=req_id, origen=origen, fo_id=fo_id,
-             ws_id=ws_id, duracion_s=duracion_s)
+             ws_id=ws_id, duracion_s=duracion_s, ip=ip)
     return m
 
 

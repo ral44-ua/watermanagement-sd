@@ -50,7 +50,7 @@ import requests
 
 from common.cifrado import ErrorCifrado, cifrar, descifrar
 from common.protocol import ACK, ENQ, EOT, enviar_trama, leer_byte, peticion, recibir_trama
-from common.utilidades import crear_servidor, ip_puerto, log
+from common.utilidades import crear_servidor, ip_local, ip_puerto, log
 
 INTERVALO_ALIVE = 2      # s entre ALIVE (CENTRAL desconecta la WS a los 5 s sin ALIVE)
 INTERVALO_HEALTH = 1     # s entre HEALTH al Engine (lo pide el enunciado)
@@ -80,18 +80,6 @@ def ubicacion_valida(texto: str) -> str:
     if not texto.strip() or "#" in texto:
         raise argparse.ArgumentTypeError("la ubicación no puede estar vacía ni contener '#'")
     return texto.strip()
-
-
-def ip_local(destino: tuple) -> str:
-    """IP de este equipo hacia 'destino'. Un socket UDP con connect() no envía
-    nada: solo pregunta al sistema qué IP usaría. Dentro de Docker da la del
-    contenedor; por eso el script de PowerShell pasa la del PC con --ip."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(destino)
-            return s.getsockname()[0]
-    except OSError:
-        return "desconocida"
 
 
 def hora_local(iso) -> str:

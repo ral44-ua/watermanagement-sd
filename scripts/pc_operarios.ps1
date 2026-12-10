@@ -186,6 +186,14 @@ Info 'Comprobando requisitos'
 DockerListo; Ok 'Docker en marcha'
 if (Responde $Kafka) { Ok "Kafka responde en $Kafka" }
 else { Fallo "Kafka no responde en $Kafka. ¿Está desplegado en Railway? ¿Es el TCP proxy del puerto 9092?" }
+# IP real de este PC para la auditoría de CENTRAL (dentro de Docker el FO solo
+# vería la del contenedor). Es la de la tarjeta por la que sale a Internet
+# (la ruta por defecto con menor métrica; así no coge la de Hamachi o una VPN).
+$Ruta = Get-NetRoute -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue |
+        Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+$IpPc = if ($Ruta) { (Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $Ruta.ifIndex |
+                      Select-Object -First 1).IPAddress }
+if ($IpPc) { Ok "IP de este PC: $IpPc" } else { Aviso 'No se sabe la IP de este PC: el FO la calculará.' }
 
 # --------------------------------- Código ------------------------------------
 $Root = Split-Path -Parent $PSScriptRoot
@@ -225,6 +233,7 @@ foreach ($o in $Lista) {
     docker rm -f $c *> $null                 # por si quedaba uno de antes
 
     $cmd = "docker run -it --rm --name $c $Montaje wm-fo $(Q $Kafka) $id"
+    if ($IpPc) { $cmd += " --ip $IpPc" }
     if ($o.Pc) {
         # Fichero generado en este ordenador: está en la carpeta montada.
         $cmd += " --fichero peticiones/$(Split-Path -Leaf $o.Pc)"

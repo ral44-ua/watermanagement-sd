@@ -73,8 +73,8 @@ docker run -it --rm --name ws11-e --network wm -v wm-ws11:/datos wm-ws-e KAFKA w
 **PC 2 · operarios:**
 
 ```bash
-docker run -it --rm wm-fo KAFKA FO-12
-docker run -it --rm wm-fo KAFKA FO-07 --fichero WM_FO/peticiones.txt
+docker run -it --rm wm-fo KAFKA FO-12 --ip IP_DEL_PC
+docker run -it --rm wm-fo KAFKA FO-07 --fichero WM_FO/peticiones.txt --ip IP_DEL_PC
 ```
 
 Se pueden lanzar tantas WS y FO como se quiera: cada WS con su ID, su
@@ -183,6 +183,9 @@ los mensajes anteriores):
    (`common/cifrado.py`). Mensajes nuevos en `wm.ws.commands`: `LATIDO`,
    `PARADA_CLIMA` y `FIN_CLIMA`. Motivo nuevo en `FINISHED`: `CLAVE_REVOCADA`.
    Motivos nuevos en `START_REJECTED`: `SIN_CLAVE` y `ALERTA_CLIMA`.
+9. **Release 2: `SOLICITUD_RIEGO` lleva `ip`**, la IP del PC del operario, para
+   la auditoría de CENTRAL (`null` en las que pide la propia WS: su IP llega en
+   el `AUTH` del Monitor). El FO sigue sin cifrar, como permite el enunciado.
 
 ## 6. Tests
 

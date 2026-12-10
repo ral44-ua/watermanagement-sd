@@ -19,7 +19,7 @@ from common import mensajes as m
 # (función, argumentos, tipo esperado, campos del contrato además de tipo y ts)
 CASOS = [
     (m.solicitud_riego, ("r1", "FO", "FO-12", "WS-04", 30), "SOLICITUD_RIEGO",
-     {"req_id", "origen", "fo_id", "ws_id", "duracion_s"}),
+     {"req_id", "origen", "fo_id", "ws_id", "duracion_s", "ip"}),
     (m.start, ("r1", "WS-04", "FO-12", 30), "START",
      {"req_id", "ws_id", "fo_id", "duracion_s", "origen"}),
     (m.stop, ("WS-04", "FUGA"), "STOP", {"ws_id", "motivo"}),
