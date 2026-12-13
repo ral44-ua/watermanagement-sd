@@ -33,3 +33,10 @@ scripts/.direcciones_estaciones
 
 # Token de WM_Registry que guarda el Monitor (WM_WS_M --datos)
 credenciales_WS-*.json
+
+# WM_W (Release 2): ciudades y claves de cada PC, no se suben
+wm_w_datos/
+ciudades.txt
+ciudades.txt.tmp
+# Auditoría local de CENTRAL
+auditoria.jsonl

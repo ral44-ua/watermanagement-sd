@@ -141,6 +141,44 @@ common/**
 requirements.txt
 ```
 
+### Release 2: variables nuevas de `wm-central`
+
+Añade en *Variables* (todas son secretos: solo aquí, nunca en el repositorio):
+
+```
+WM_TOKEN_SECRET=el-mismo-valor-que-en-wm-registry
+WM_CLAVE_MAESTRA=<sale de: python -m WM_Central.WM_Central --nueva-clave>
+WM_INTERNO_CLAVE=pon-aqui-otra-clave-larga
+WM_CENTRAL_KEY_PEM=<contenido entero del fichero central.key>
+```
+
+- `WM_TOKEN_SECRET`: CENTRAL comprueba con él los tokens que firma
+  WM_Registry. Si no coincide, todas las WS reciben `TOKEN_INVALIDO`.
+- `WM_CLAVE_MAESTRA`: cifra en la BD la clave de cada WS, para que sobrevivan
+  a un reinicio de CENTRAL. Base64 de 32 bytes: genérala con el comando de
+  arriba. Si se cambia, las WS reciben una clave nueva al reconectarse.
+- `WM_INTERNO_CLAVE`: protege la API interna de CENTRAL (`/interno/...`), la que
+  usan API_Central y WM_Registry. **La misma en `wm-api`** (y en `wm-registry`
+  si avisa de altas y bajas).
+- `WM_CENTRAL_KEY_PEM`: la **clave privada** del certificado TLS de CENTRAL.
+  El certificado público (`certs/central.crt`) está en el repositorio porque
+  el Monitor lo necesita para comprobar que habla con nuestra CENTRAL; la
+  clave privada no se sube nunca. Pega el fichero entero, incluidas las
+  líneas `-----BEGIN PRIVATE KEY-----` y `-----END PRIVATE KEY-----`.
+  Si se genera un certificado nuevo (`certs/README.md`), hay que subir el
+  `central.crt` nuevo y reconstruir también la imagen del Monitor.
+
+La auditoría queda en la BD (tabla `auditoria`) y en `/data/auditoria.jsonl`
+(una línea JSON por evento), los dos en el volumen.
+
+Watch Paths de la Release 2 (añade `certs/**`):
+```
+WM_Central/**
+common/**
+certs/**
+requirements.txt
+```
+
 ---
 
 ## 2b. Servicio `wm-registry` (Release 2)
@@ -184,6 +222,35 @@ requirements.txt
 
 ---
 
+## 2c. Servicio `wm-api` (API_Central, Release 2)
+
+1. **+ Create → GitHub Repo** → el mismo repositorio. Nombre: **`wm-api`**.
+2. **Variables** (*Raw Editor*):
+
+   ```
+   RAILWAY_DOCKERFILE_PATH=API_Central/Dockerfile
+   PORT=5000
+   WM_CENTRAL_URL=http://wm-central.railway.internal:8080
+   WM_INTERNO_CLAVE=el-mismo-valor-que-en-wm-central
+   WM_API_KEY=pon-aqui-la-clave-de-wm-w
+   ```
+
+   - `WM_CENTRAL_URL`: API_Central habla con CENTRAL por la **red privada** de
+     Railway (`<servicio>.railway.internal`), sin salir a Internet. Por eso no
+     abre la BD de CENTRAL: le pregunta a ella. Si CENTRAL está caída,
+     API_Central contesta 503 y el Front lo enseña.
+   - `WM_API_KEY`: la que manda WM_W (PC 1) para escribir el clima. Leer es
+     público (el Front y Postman no necesitan clave).
+3. **Sin volumen**: no guarda nada.
+4. **Red:** *Generate Domain* → puerto **5000**. Ese `https://...` es la
+   **dirección de API_Central**: la usan el Front y WM_W.
+5. **Watch Paths:** `API_Central/**` y `requirements.txt`.
+6. Comprobar: `curl https://<dominio>/estado` tiene que devolver el JSON con
+   `"central": true`. En Postman, los GET no llevan clave; los PUT y DELETE de
+   `/clima/...` llevan *Authorization → Bearer Token* = `WM_API_KEY`.
+
+---
+
 ## 3. Laboratorio: conectar las estaciones y los operarios
 
 Con las dos direcciones de Railway (ejemplo):
@@ -207,12 +274,28 @@ python -m WM_FO.WM_FO shuttle.proxy.rlwy.net:15140 FO-12
 python -m WM_FO.WM_FO shuttle.proxy.rlwy.net:15140 FO-07 --fichero WM_FO/peticiones.txt
 ```
 
-La primera vez que arranca una WS, CENTRAL contesta `WS no registrada` y el
-Monitor se da de alta solo (`REGISTER`) antes de autenticarse.
+Release 2: el alta ya no es automática. La WS se da de alta en WM_Registry
+desde el menú del Monitor (opción 1) y después se autentica en CENTRAL con el
+token. Sin alta, CENTRAL contesta `KO#AUTH#NO_REGISTRADA`.
 
 Con Docker (obligatorio en la corrección), los mismos argumentos en
 `docker run`: ver el apartado 2 del `Readme.md` y los Dockerfiles de
 `WM_WS/WS_M/`, `WM_WS/WS_E/` y `WM_FO/`.
+
+---
+
+## 3b. Release 2: PC 1 con WM_W
+
+WM_W (oficina meteorológica) va en el **PC 1**, con los operarios:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\pc_wm_w.ps1 -Api https://<dominio de wm-api>
+```
+
+La primera vez pregunta la API key de OpenWeather y la `WM_API_KEY` y las
+guarda en `wm_w_datos\` (fuera del repositorio). Las ciudades están en
+`wm_w_datos\ciudades.txt` (`WS-01 = Alicante,ES`) y se cambian en caliente
+desde el menú de WM_W o editando el fichero.
 
 ---
 
@@ -226,3 +309,9 @@ Con Docker (obligatorio en la corrección), los mismos argumentos en
 | La BD está vacía tras cada despliegue | Falta el volumen en `/data` (paso 2.3). |
 | El panel no carga | El dominio web tiene que apuntar al puerto **8080** (paso 2.4). |
 | `Address already in use` en el PC del laboratorio | Hay otro Monitor usando ese puerto del Engine: usa 9100, 9101, 9102... |
+| CENTRAL no arranca: `No se puede cargar el certificado de CENTRAL` | Falta `WM_CENTRAL_KEY_PEM` o no es la clave de `certs/central.crt`. |
+| Todas las WS reciben `TOKEN_INVALIDO` | `WM_TOKEN_SECRET` distinto en `wm-central` y `wm-registry`. |
+| El Monitor dice que el certificado no es el esperado (MITM) | Su imagen tiene otro `central.crt`: reconstruye la imagen del Monitor con el del repo. |
+| API_Central devuelve 502 «no tienen la misma WM_INTERNO_CLAVE» | Pon el mismo valor en `wm-api` y `wm-central`. |
+| API_Central devuelve 503 | CENTRAL está caída o `WM_CENTRAL_URL` está mal (red interna, puerto 8080). |
+| WM_W: «API key no válida o aún no activada» | Las API keys nuevas de OpenWeather tardan un rato en activarse. |

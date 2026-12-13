@@ -7,6 +7,13 @@
 #
 # En Railway: variable RAILWAY_DOCKERFILE_PATH=WM_Central/Dockerfile y un
 # volumen montado en /data (ahí vive la BD). Ver docs/railway.md.
+#
+# Release 2: los secretos NO van en la imagen, se pasan como variables:
+#   WM_CENTRAL_KEY_PEM  clave privada del certificado (contenido del .key)
+#   WM_TOKEN_SECRET     el mismo que WM_Registry
+#   WM_CLAVE_MAESTRA    cifra en la BD las claves de las WS
+#   WM_INTERNO_CLAVE    API interna (API_Central y WM_Registry)
+#   WM_PANEL_CLAVE      contraseña del panel web
 
 # Imagen base pequeña con Python 3.12 (slim = sin compiladores ni extras).
 FROM python:3.12-slim
@@ -25,6 +32,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY common/ common/
 COPY WM_Central/ WM_Central/
+# Certificado PÚBLICO de CENTRAL (el que presenta en el saludo TLS). Su clave
+# privada no está en el repositorio: llega en WM_CENTRAL_KEY_PEM.
+COPY certs/central.crt certs/central.crt
 
 # Valores por defecto. En Railway (o con "docker run -e") se cambian.
 #   PUERTO_SOCKETS  servidor de sockets para los WM_WS_M
@@ -34,6 +44,7 @@ COPY WM_Central/ WM_Central/
 ENV PUERTO_SOCKETS=9000 \
     BROKER=localhost:9092 \
     BD=/data/wm_central.db \
+    WM_AUDITORIA=/data/auditoria.jsonl \
     PORT=8080
 
 # Railway no admite la instrucción VOLUME: el volumen se crea en su web y se

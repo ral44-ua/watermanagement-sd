@@ -19,6 +19,9 @@ WM_Central/      CENTRAL: WM_Central.py, sockets, Kafka, BD, panel web, Dockerfi
 WM_WS/WS_M/      Monitor de una WS (WM_WS_M.py) + Dockerfile
 WM_WS/WS_E/      Engine de una WS (WM_WS_E.py) + Dockerfile
 WM_FO/           Aplicación del operario (WM_FO.py, peticiones.txt) + Dockerfile
+API_Central/     R2: API REST pública (Front, Postman, WM_W) + Dockerfile
+WM_W/            R2: oficina meteorológica (OpenWeather cada 4 s) + Dockerfile
+certs/           R2: certificado público de CENTRAL (TLS con los Monitores)
 common/          Código compartido: protocolo de tramas, mensajes Kafka, utilidades
 tests/           Tests (pytest), sin necesidad de Kafka
 docs/            Enunciado, contrato entre módulos y guía de Railway
