@@ -15,24 +15,47 @@ Flujo de una petición (flujo B del contrato):
   SOLICITUD_RIEGO -> PASO -> ACEPTADA + START -> STARTED -> PASO "Riego
   iniciado" -> TELEMETRIA cada segundo (se reenvía al FO) -> FINISHED ->
   guardar en BD + RESUMEN al FO.
+
+Release 2 (D2): cifrado entre CENTRAL y cada WS con la clave de esa WS
+(AES-256-GCM, common/cifrado.py). En Kafka cada mensaje va en un "sobre":
+    {"v": 1, "ws_id": "WS-04", "datos": "<base64(nonce + cifrado)>"}
+  - Cifrados: wm.ws.commands (CENTRAL -> Engine), wm.ws.telemetry
+    (Engine -> CENTRAL) y las peticiones de wm.requests con origen WS.
+  - En claro: todo lo de los FO (peticiones, avisos y wm.ws.status). El
+    enunciado dice que los FO no necesitan cifrado, y wm.ws.status lo leen
+    todos los FO: no se puede cifrar con la clave de una WS concreta.
+  - La clave de Kafka (key) sigue siendo el ws_id en claro: hace falta para
+    saber con qué clave abrir el sobre. El ws_id y el topic van como datos
+    autenticados (AAD): un mensaje de WS-04 no se puede hacer pasar por uno
+    de WS-05 ni copiar de un topic a otro.
+  - Si un sobre no se puede abrir (claves distintas o mensaje alterado),
+    CENTRAL muestra "Imposible conectar con WS X. Mensajes no comprensibles."
+    El primer mensaje que se abre bien quita el error.
+  - LATIDO cifrado cada 5 s en los dos sentidos: así se detecta una clave
+    mala aunque la WS no esté regando (si no, el Engine solo publica al
+    regar y CENTRAL no se enteraría), y el Engine sabe que CENTRAL vive.
 """
 
 from __future__ import annotations      # "X | None" en Python 3.9
 
 import re
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 
+from WM_Central import auditoria as au
 from WM_Central import estados as e
 from common import kafka_utils as ku
 from common import mensajes as m
+from common.cifrado import ErrorCifrado, abrir_sobre, cerrar_sobre, es_sobre
 
 GROUP_CENTRAL = "wm-central"
 SEG_MAX_PETICION = 30      # peticiones más antiguas se descartan
 SEG_RESERVA = 5            # tiempo máximo esperando STARTED
 SEG_ESTADO_RED = 5         # ESTADO_RED periódico
 SEG_SESION = 10            # session.timeout.ms del consumidor (ver _bucle_consumidor)
+SEG_LATIDO = 5             # LATIDO cifrado a cada WS (contrato)
 
 
 def antiguedad_s(ts: str) -> float:
@@ -61,6 +84,9 @@ class KafkaCentral:
         # llegara la misma petición dos veces, la segunda se ignora.
         self.procesadas = set()
         self.lock_procesadas = threading.Lock()
+        # WS de las que ya se avisó de que llegan mensajes sin tener su clave
+        # (para no repetir el aviso con cada LATIDO).
+        self.avisadas_sin_clave = set()
 
     # ------------------------------------------------------------ arranque
     def arrancar(self) -> None:
@@ -78,6 +104,7 @@ class KafkaCentral:
                                                 daemon=True)
         self.hilo_consumidor.start()
         threading.Thread(target=self._bucle_estado_red, daemon=True).start()
+        threading.Thread(target=self._bucle_latido, daemon=True).start()
         self.central.log(f"Kafka: conectado a {self.broker}")
 
     def detener(self) -> None:
@@ -108,9 +135,8 @@ class KafkaCentral:
         # cae sin cerrar (se cuelga, se corta la red...) y vuelve a arrancar,
         # el consumidor nuevo no recibe particiones hasta que Kafka echa al
         # viejo. Con 10 s, CENTRAL vuelve a atender peticiones mucho antes.
-        procesar = {m.T_REQUESTS: self.procesar_solicitud,
-                    m.T_TELEMETRY: self.procesar_telemetria}
-        consumer = ku.crear_consumer(self.broker, GROUP_CENTRAL, list(procesar),
+        consumer = ku.crear_consumer(self.broker, GROUP_CENTRAL,
+                                     [m.T_REQUESTS, m.T_TELEMETRY],
                                      extra={"session.timeout.ms": SEG_SESION * 1000})
         try:
             while not self.parar.is_set():
@@ -121,7 +147,8 @@ class KafkaCentral:
                     self.central.log(f"Kafka ({msg.topic()}): {msg.error()}")
                     continue
                 try:
-                    procesar[msg.topic()](ku.leer(msg))
+                    key = msg.key().decode("utf-8") if msg.key() else None
+                    self.recibir(msg.topic(), key, ku.leer(msg))
                 except Exception as ex:
                     # Un mensaje mal formado (por ejemplo, escrito a mano en la
                     # consola) no debe tirar el hilo: se apunta y se sigue.
@@ -138,10 +165,87 @@ class KafkaCentral:
             except Exception as ex:
                 self.central.log(f"ERROR Kafka: {ex!r}")
 
+    def _bucle_latido(self):
+        """LATIDO cifrado a cada WS que tiene clave, cada 5 s. Lleva la hora
+        de CENTRAL (campo ts): el Engine la usa para sellar sus peticiones."""
+        while not self.parar.wait(SEG_LATIDO):
+            for est in self.central.red.todas():
+                try:
+                    self._enviar_ws(est.ws_id, m.latido(est.ws_id), avisar=False)
+                except Exception as ex:
+                    self.central.log(f"ERROR Kafka (LATIDO): {ex!r}")
+
+    # -------------------------------------------------------- recepción
+    def recibir(self, topic: str, key: str | None, valor) -> None:
+        """Un mensaje de wm.requests o wm.ws.telemetry, tal como llega.
+
+        Abre el sobre si va cifrado y pasa el mensaje ya en claro a
+        procesar_solicitud() o procesar_telemetria().
+        """
+        if topic == m.T_REQUESTS and not es_sobre(valor):
+            # Petición en claro: solo pueden ser de un FO. Una petición de WS
+            # sin cifrar se rechaza (si no, cualquiera podría pedir riegos
+            # haciéndose pasar por una estación).
+            if isinstance(valor, dict) and valor.get("origen") == "WS":
+                self.central.log(f"Petición de {valor.get('ws_id')} SIN CIFRAR: se ignora")
+                return
+            return self.procesar_solicitud(valor)
+
+        # A partir de aquí: mensaje de una WS, que tiene que venir cifrado.
+        est = self.central.red.get(key)
+        if est is None:
+            return                               # WS que no conocemos
+        mensaje = self._abrir(est, topic, valor)
+        if mensaje is None:
+            return
+        if mensaje.get("ws_id") not in (None, key):
+            return                               # dentro dice otra WS: no vale
+        if topic == m.T_REQUESTS:
+            mensaje["origen"] = "WS"             # lo que va cifrado es de la WS
+            mensaje["fo_id"] = None
+            return self.procesar_solicitud(mensaje)
+        if mensaje.get("tipo") == "LATIDO":
+            with est.lock:
+                est.ultimo_latido = time.monotonic()
+            return
+        self.procesar_telemetria(mensaje)
+
+    def _abrir(self, est, topic, sobre) -> dict | None:
+        """Abre un sobre de la WS. None (y error a la vista) si no se puede."""
+        clave = self.central.claves.get(est.ws_id)
+        if clave is None:
+            # Sin clave (claves restauradas o la WS aún no se ha autenticado):
+            # no es que no nos entendamos, es que esa WS no debe hablar ahora.
+            if est.ws_id not in self.avisadas_sin_clave:
+                self.avisadas_sin_clave.add(est.ws_id)
+                self.central.log(f"{est.ws_id}: llegan mensajes cifrados pero no tiene "
+                                 f"clave en CENTRAL: se ignoran")
+            return None
+        self.avisadas_sin_clave.discard(est.ws_id)
+        try:
+            mensaje = abrir_sobre(clave, est.ws_id, topic, sobre)
+        except ErrorCifrado:
+            self.central.marcar_error_cifrado(est, True, "Kafka")
+            return None
+        self.central.marcar_error_cifrado(est, False, "Kafka")
+        return mensaje
+
     # -------------------------------------------------------- envíos
     def _enviar(self, topic, key, mensaje):
         # esperar=False: no bloquear los hilos de los sockets si Kafka tarda.
         ku.enviar(self.producer, topic, key, mensaje, esperar=False)
+
+    def _enviar_ws(self, ws_id, mensaje, avisar: bool = True) -> bool:
+        """Orden a un Engine por wm.ws.commands, cifrada con la clave de su WS.
+        Sin clave no se puede enviar (el Engine no la entendería)."""
+        clave = self.central.claves.get(ws_id)
+        if clave is None:
+            if avisar:
+                self.central.log(f"{ws_id}: no se envía {mensaje['tipo']}: la WS no "
+                                 f"tiene clave (no autenticada o claves restauradas)")
+            return False
+        self._enviar(m.T_COMMANDS, ws_id, cerrar_sobre(clave, ws_id, m.T_COMMANDS, mensaje))
+        return True
 
     def _notificar(self, fo_id, mensaje):
         """Aviso al operario. Si la petición vino de la WS (fo_id None), nada."""
@@ -157,7 +261,7 @@ class KafkaCentral:
         aviso: el Engine recibe el START.
         """
         if origen == "WS":
-            self._enviar(m.T_COMMANDS, ws_id, m.denegada(req_id, None, ws_id, motivo))
+            self._enviar_ws(ws_id, m.denegada(req_id, None, ws_id, motivo))
 
     def publicar_estado(self):
         lista = self.central.red.lista_estado()
@@ -179,9 +283,9 @@ class KafkaCentral:
             if req_id in self.procesadas:
                 return                       # duplicado
         self.solicitar(req_id, d["ws_id"], d["duracion_s"],
-                       d.get("fo_id"), d.get("origen", "FO"))
+                       d.get("fo_id"), d.get("origen", "FO"), d.get("ip"))
 
-    def solicitar(self, req_id, ws_id, duracion_s, fo_id=None, origen="CENTRAL"):
+    def solicitar(self, req_id, ws_id, duracion_s, fo_id=None, origen="CENTRAL", ip=None):
         """Lógica de una petición de riego. La usan los mensajes de
         wm.requests y, más adelante, el menú de CENTRAL ("iniciar riego")."""
         # Se apunta aquí (y no solo al leer de Kafka) para que cuente también
@@ -191,15 +295,22 @@ class KafkaCentral:
             self.procesadas.add(req_id)
         quien = fo_id or origen
         self.central.log(f"Petición de {quien}: {ws_id} durante {duracion_s} s")
+        est = self.central.red.get(ws_id)
+        if ip is None and origen == "WS" and est is not None:
+            ip = est.ip                  # la de su Monitor (AUTH)
+        self.central.auditar(fo_id or (ws_id if origen == "WS" else origen),
+                             au.PETICION_RIEGO, ip, req_id=req_id, ws_id=ws_id,
+                             duracion_s=duracion_s, origen=origen)
         self._notificar(fo_id, m.paso(req_id, fo_id, ws_id,
                                       f"Comprobando estado de {ws_id}…"))
 
         def denegar(motivo):
             self.central.log(f"Petición de {quien} para {ws_id} DENEGADA: {motivo}")
+            self.central.auditar(fo_id or origen, au.RIEGO_DENEGADO, ip, req_id=req_id,
+                                 ws_id=ws_id, motivo=motivo)
             self._notificar(fo_id, m.denegada(req_id, fo_id, ws_id, motivo))
             self._avisar_ws_denegada(origen, req_id, ws_id, motivo)
 
-        est = self.central.red.get(ws_id)
         if est is None:
             return denegar(f"La estación {ws_id} no existe")
         if origen == "FO" and not self.central.bd.existe_operario(fo_id):
@@ -341,24 +452,29 @@ class KafkaCentral:
             if accion == e.ENVIAR_ACEPTADA:
                 self._notificar(fo_id, m.aceptada(req_id, fo_id, ws_id))
             elif accion == e.ENVIAR_START:
-                self._enviar(m.T_COMMANDS, ws_id,
-                             m.start(req_id, ws_id, fo_id, datos["duracion_s"],
-                                     datos.get("origen")))
+                self._enviar_ws(ws_id, m.start(req_id, ws_id, fo_id, datos["duracion_s"],
+                                               datos.get("origen")))
             elif accion == e.ARRANCAR_TIMER:
                 self._arrancar_timer(est, req_id)
             elif accion == e.CANCELAR_TIMER:
                 self._cancelar_timer(req_id)
             elif accion == e.ENVIAR_DENEGADA:
                 self.central.log(f"{ws_id}: petición DENEGADA ({motivo})")
+                self.central.auditar(fo_id or ws_id, au.RIEGO_DENEGADO, None,
+                                     req_id=req_id, ws_id=ws_id, motivo=motivo)
                 self._notificar(fo_id, m.denegada(req_id, fo_id, ws_id, motivo))
                 self._avisar_ws_denegada(datos.get("origen") if datos else None,
                                          req_id, ws_id, motivo)
             elif accion == e.ENVIAR_STOP:
-                self._enviar(m.T_COMMANDS, ws_id, m.stop(ws_id, motivo))
+                self._enviar_ws(ws_id, m.stop(ws_id, motivo))
             elif accion == e.ENVIAR_BLOCK:
-                self._enviar(m.T_COMMANDS, ws_id, m.block(ws_id))
+                self._enviar_ws(ws_id, m.block(ws_id))
             elif accion == e.ENVIAR_ACTIVATE:
-                self._enviar(m.T_COMMANDS, ws_id, m.activate(ws_id))
+                self._enviar_ws(ws_id, m.activate(ws_id))
+            elif accion == e.ENVIAR_PARADA_CLIMA:
+                self._enviar_ws(ws_id, m.parada_clima(ws_id))
+            elif accion == e.ENVIAR_FIN_CLIMA:
+                self._enviar_ws(ws_id, m.fin_clima(ws_id))
             elif accion == e.CERRAR_RIEGO:
                 self._cerrar_riego(datos, motivo, volumen_total_l, duracion_s)
 
@@ -383,6 +499,11 @@ class KafkaCentral:
                 est.agua_total += volumen_total_l     # agua suministrada (panel)
         self.central.log(f"{datos['ws_id']}: riego terminado ({motivo}), "
                          f"{volumen_total_l} L en {duracion_s} s")
+        if nuevo:
+            self.central.auditar(datos["ws_id"], au.RIEGO_FIN, est.ip if est else None,
+                                 req_id=datos["req_id"], fo_id=datos["fo_id"],
+                                 motivo=motivo, volumen_l=volumen_total_l,
+                                 duracion_s=duracion_s)
         self._notificar(datos["fo_id"], m.resumen(
             datos["req_id"], datos["fo_id"], datos["ws_id"], motivo,
             volumen_total_l, duracion_s))
@@ -428,26 +549,28 @@ class KafkaCentral:
         for est in self.central.red.todas():
             self.iniciar_riego(est.ws_id, duracion_s)
 
-    def bloquear_ws(self, ws_id) -> bool:
+    def bloquear_ws(self, ws_id, ip=None) -> bool:
         est = self.central.red.get(ws_id)
         if est is None:
             return False
         self.central.log(f"{ws_id}: bloqueada por CENTRAL (FUERA DE SERVICIO)")
+        self.central.auditar("CENTRAL", au.BLOQUEO, ip, ws_id=ws_id)
         self.central.aplicar(est, est.bloquear, motivo="BLOQUEO")
         return True
 
-    def activar_ws(self, ws_id) -> bool:
+    def activar_ws(self, ws_id, ip=None) -> bool:
         est = self.central.red.get(ws_id)
         if est is None:
             return False
         self.central.log(f"{ws_id}: activada por CENTRAL")
+        self.central.auditar("CENTRAL", au.ACTIVACION, ip, ws_id=ws_id)
         self.central.aplicar(est, est.activar)
         return True
 
-    def bloquear_todas(self):
+    def bloquear_todas(self, ip=None):
         for est in self.central.red.todas():     # un mensaje por estación
-            self.bloquear_ws(est.ws_id)
+            self.bloquear_ws(est.ws_id, ip)
 
-    def activar_todas(self):
+    def activar_todas(self, ip=None):
         for est in self.central.red.todas():
-            self.activar_ws(est.ws_id)
+            self.activar_ws(est.ws_id, ip)
