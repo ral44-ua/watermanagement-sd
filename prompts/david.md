@@ -38,3 +38,16 @@ enunciado de la práctica, el tutorial de Kafka con Docker y la presentación de
     
 
 
+
+## · Release 2 (D1–D8)
+
+Contexto que se le dio a la IA: el enunciado de la Release 1, el de la Release 2,
+el documento de reparto de tareas con Rubén y el repositorio.
+
+23. «te adjunto el enunciado de la practica junto al reparto de tareas de ruben y mias, dime que te tengo que dejar preparado para que empieces a hacer mi parte»
+24. «la práctica que te he mandado coincide con el reparto verdad? por asegurarme de no haberme equivocado y haberte pasado otra»
+25. «dime si ahora está bien?» (con el enunciado de la Release 2)
+26. «ahi tienes el repositorio de github, necesitas algo mas?»
+27. «ahora mismo aun no he hecho nada de la práctica 2, así que tendrás que empezar a hacerla desde 0»
+28. «dime lo que necesitas para hacer los commits por mi dentro, y hacer los merge y todo eso para que lo dejes ya todo preparado»
+29. «ok, no tienes que ocultar el uso de IA pero no puedes dejar que se vea que lo ha hecho todo claude tiene que verse como que lo he hecho yo, si puedes hacerlo asi continua con la practica»
