@@ -11,7 +11,13 @@ CREATE TABLE IF NOT EXISTS estaciones (
     fuga          INTEGER NOT NULL DEFAULT 0,
     bloqueada     INTEGER NOT NULL DEFAULT 0,
     regando       INTEGER NOT NULL DEFAULT 0,
-    ultimo_riego  TEXT                       -- ISO 8601 del fin del último riego
+    ultimo_riego  TEXT,                      -- ISO 8601 del fin del último riego
+    -- Release 2 (en una BD de la Release 1 las añade db.py con ALTER TABLE)
+    revocada      INTEGER NOT NULL DEFAULT 0, -- claves restauradas: falta AUTH manual
+    alerta_clima  INTEGER NOT NULL DEFAULT 0, -- WM_W avisa de helada o lluvia
+    registrada    INTEGER NOT NULL DEFAULT 1, -- 0 tras la baja en WM_Registry
+    baja_ts       REAL,                      -- hora (epoch) de la última baja
+    clave_cifrada TEXT                       -- clave AES de la WS, cifrada con la maestra
 );
 
 -- Operarios dados de alta (los FO solo pueden pedir si existen aquí).
@@ -32,4 +38,17 @@ CREATE TABLE IF NOT EXISTS riegos (
     duracion_s       INTEGER,
     volumen_total_l  REAL,
     motivo           TEXT                    -- TIEMPO, MANUAL, FUGA, BLOQUEO, DESCONEXION
+);
+
+-- Release 2: registro de auditoría. Una fila por evento de seguridad u
+-- operación: cuándo, quién, desde qué IP, qué acción y con qué parámetros.
+-- parametros es un JSON: así cada acción guarda sus propios datos sin
+-- tener que añadir una columna por cada tipo de evento.
+CREATE TABLE IF NOT EXISTS auditoria (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    fecha       TEXT NOT NULL,               -- ISO 8601 en UTC
+    quien       TEXT NOT NULL,               -- "WS-04", "FO-12", "CENTRAL", "WM_W"...
+    ip          TEXT,                        -- IP de origen, si se conoce
+    accion      TEXT NOT NULL,               -- AUTH_OK, AUTH_KO, FUGA, BLOQUEO...
+    parametros  TEXT                         -- JSON con los detalles
 );
