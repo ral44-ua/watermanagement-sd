@@ -12,6 +12,7 @@ sean rápidos y no dependan de tiempos.
 
 Ejecutar desde la raíz:  python -m pytest tests/test_wm_w_api.py
 """
+import os
 import threading
 
 import pytest
@@ -113,10 +114,32 @@ def test_cambio_de_ciudad_en_caliente_a_una_helada_y_vuelta(mundo):
     assert "PARADA_CLIMA" in mundo["prod"].tipos("wm.ws.commands", "WS-05")
     # Se edita el fichero a mano (como haría el profesor) y vuelve el buen tiempo.
     escribir_ciudades(mundo["ruta"], {"WS-04": "Alicante,ES", "WS-05": "Alicante,ES"})
-    of.mtime = None                                     # forzar la relectura
-    of.ciclo()
+    of.ciclo()                                          # se ve aunque sea en el mismo ms
     assert estado(mundo, "WS-05") == "DISPONIBLE"
     assert "FIN_CLIMA" in mundo["prod"].tipos("wm.ws.commands", "WS-05")
+
+
+def test_cambio_con_la_misma_hora_de_modificacion_tambien_se_ve(mundo):
+    # En Windows dos escrituras seguidas pueden quedar con la misma hora de
+    # modificación. Se fuerza aquí con os.utime: el cambio se tiene que ver
+    # igual (antes se comparaba la hora y se perdía).
+    of = mundo["oficina"]
+    of.ciclo()
+    antes = os.stat(mundo["ruta"])
+    of.cambiar_ciudad("WS-04", "Oslo,NO")
+    os.utime(mundo["ruta"], ns=(antes.st_atime_ns, antes.st_mtime_ns))
+    of.ciclo()
+    assert estado(mundo, "WS-04") == "FUERA_SERVICIO"
+
+
+def test_linea_mal_escrita_se_avisa_una_vez(mundo, capsys):
+    of = mundo["oficina"]
+    with open(mundo["ruta"], "a", encoding="utf-8") as f:
+        f.write("esto no es una linea valida\n")
+    for _ in range(3):
+        of.ciclo()
+    assert capsys.readouterr().out.count("no se entiende") == 1
+    assert estado(mundo, "WS-04") == "DISPONIBLE"       # las buenas siguen
 
 
 def test_lluvia_tambien_es_alerta(mundo):

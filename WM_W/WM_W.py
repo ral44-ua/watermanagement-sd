@@ -166,16 +166,22 @@ class OficinaClima:
         self.url_ow = url_ow
         self.lock = threading.Lock()         # ciudades y último clima (dos hilos)
         self.ciudades = leer_ciudades(ruta_ciudades)
-        self.mtime = self._mtime()
+        self.texto = self._leer_texto()
         self.ultimo = {}                     # ws_id -> último clima enviado
         self.alertas = set()                 # WS con alerta activa
         self.api_ok = None                   # ¿responde API_Central?
         self.ow_ok = None                    # ¿responde OpenWeather?
         self.parar = threading.Event()
 
-    def _mtime(self) -> float | None:
+    def _leer_texto(self) -> str | None:
+        """El fichero de ciudades tal cual (None si no existe).
+
+        Se compara el texto y no la hora de modificación: en Windows dos
+        escrituras seguidas (menos de ~15 ms) pueden quedar con la misma hora
+        y el cambio no se vería. Son pocas líneas: leerlo cada 4 s no cuesta."""
         try:
-            return os.path.getmtime(self.ruta)
+            with open(self.ruta, encoding="utf-8") as f:
+                return f.read()
         except OSError:
             return None
 
@@ -184,10 +190,10 @@ class OficinaClima:
         """Si alguien ha editado el fichero (a mano o desde el menú), se vuelve
         a leer. Las WS que desaparecen dejan de vigilarse y se les quita la
         alerta: ya no sabemos su clima, y no tiene sentido dejarlas paradas."""
-        mtime = self._mtime()
-        if mtime == self.mtime:
+        texto = self._leer_texto()
+        if texto == self.texto:
             return
-        self.mtime = mtime
+        self.texto = texto
         nuevas = leer_ciudades(self.ruta)
         with self.lock:
             antes = self.ciudades
