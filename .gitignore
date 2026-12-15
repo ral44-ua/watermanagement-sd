@@ -33,3 +33,6 @@ scripts/.direcciones_estaciones
 
 # Token de WM_Registry que guarda el Monitor (WM_WS_M --datos)
 credenciales_WS-*.json
+
+# Dependencias del Front (se instalan con npm install / npm ci)
+node_modules/

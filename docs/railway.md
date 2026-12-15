@@ -182,6 +182,34 @@ requirements.txt
    El primero responde `{"ok":true,"servicio":"WM_Registry"}`; el segundo, el
    token. En Postman: *Authorization → Bearer Token* y *Body → raw → JSON*.
 
+## 2c. Servicio `wm-front` (Release 2)
+
+La página de monitorización (Node.js). Solo lee: pide el estado a API_Central
+por la red interna de Railway, así que no necesita volumen ni claves.
+
+1. **+ Create → GitHub Repo** → el mismo repositorio. Nombre: `wm-front`.
+2. **Variables** (*Raw Editor*):
+
+   ```
+   RAILWAY_DOCKERFILE_PATH=WM_Front/Dockerfile
+   PORT=3000
+   API_CENTRAL_URL=http://wm-api.railway.internal:PUERTO
+   ```
+
+   `PUERTO` es el puerto en el que escucha API_Central (servicio `wm-api`).
+   Por la red interna (`*.railway.internal`) va sin TCP proxy ni dominio.
+3. **Red:** *Settings → Networking → Generate Domain* → puerto **3000**. Te da
+   `https://algo.up.railway.app`: es la **dirección del Front** (se abre en el
+   navegador, también desde eduroam: es el puerto 443).
+4. **Watch Paths:**
+   ```
+   WM_Front/**
+   ```
+   (No depende de `common/` ni de `requirements.txt`: es Node.js.)
+5. Comprobar: abrir la dirección en el navegador. Si API_Central está parada,
+   la página lo dice en rojo («API_Central no responde») y sigue enseñando los
+   últimos datos, atenuados; cuando vuelve, se recupera sola.
+
 ---
 
 ## 3. Laboratorio: conectar las estaciones y los operarios

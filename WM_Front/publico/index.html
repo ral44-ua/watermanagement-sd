@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WaterManagement · Front</title>
+<style>
+  /* Mismos colores de estado que el panel de CENTRAL (los del enunciado). */
+  :root {
+    --verde: #2e9e44; --verde-claro: #7ee08f; --rojo: #d23a32;
+    --naranja: #f28c1b; --gris: #8a8f96;
+    --tinta: #1d2329; --suave: #5b6570; --fondo: #f4f6f8; --borde: #d5dbe1; --blanco: #fff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: var(--fondo); color: var(--tinta); }
+  header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center;
+           padding: 14px 16px; background: var(--blanco); border-bottom: 1px solid var(--borde); }
+  h1 { margin: 0; font-size: 1.25rem; }
+  #hora { color: var(--suave); font-size: .9rem; }
+  .servicios { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+  .chip { font-size: .8rem; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--borde);
+          background: var(--blanco); white-space: nowrap; }
+  .chip::before { content: "●"; margin-right: 5px; color: var(--gris); }
+  .chip.ok::before { color: var(--verde); }
+  .chip.ko { border-color: var(--rojo); color: var(--rojo); }
+  .chip.ko::before { color: var(--rojo); }
+  main { padding: 14px 16px 40px; max-width: 1300px; }
+  #aviso { display: none; margin: 0 0 12px; padding: 10px 14px; border-radius: 8px;
+           background: #fdecea; border: 1px solid var(--rojo); color: #8b1d17; font-weight: 600; }
+  #aviso.visible { display: block; }
+  /* Con datos atrasados (API_Central caída) se ven más claros. */
+  .antiguo .datos { opacity: .5; }
+  #resumen { color: var(--suave); margin: 0 0 10px; }
+  h2 { font-size: 1rem; margin: 22px 0 8px; }
+  .tabla { overflow-x: auto; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0 5px; }
+  th { text-align: left; font-size: .78rem; color: var(--suave); padding: 0 9px; white-space: nowrap; }
+  td { padding: 8px 9px; white-space: nowrap; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.fila td:first-child { border-radius: 6px 0 0 6px; font-weight: 600; }
+  tr.fila td:last-child  { border-radius: 0 6px 6px 0; }
+  .DISPONIBLE td, .RESERVADA td { background: var(--verde); color: #fff; }
+  .FUGA td           { background: var(--rojo); color: #fff; }
+  .FUERA_SERVICIO td { background: var(--naranja); color: var(--tinta); }
+  .DESCONECTADA td   { background: var(--gris); color: #fff; }
+  /* "Verde parpadeando" mientras riega. */
+  .REGANDO td { animation: parpadeo 1s steps(1) infinite; color: var(--tinta); }
+  @keyframes parpadeo { 0% { background: var(--verde-claro); } 50% { background: var(--verde); color: #fff; } }
+  tr.simple td { background: var(--blanco); }
+  tr.simple td:first-child { border-radius: 6px 0 0 6px; }
+  tr.simple td:last-child  { border-radius: 0 6px 6px 0; }
+  /* Marcas dentro de las celdas: token, alerta, errores. */
+  .marca { display: inline-block; padding: 1px 7px; border-radius: 4px; font-size: .8rem;
+           font-weight: 600; background: rgba(255,255,255,.9); color: var(--tinta); }
+  .marca.VALIDO { color: #1f6e30; }
+  .marca.CADUCADO { color: #9a5200; }
+  .marca.REVOCADO, .marca.alerta, .marca.error { color: #a3231c; }
+  .rejilla { display: grid; gap: 0 24px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .vacio { color: var(--suave); font-style: italic; padding: 6px 2px; }
+  ul.lista { list-style: none; margin: 0; padding: 0; background: var(--blanco);
+             border: 1px solid var(--borde); border-radius: 8px; max-height: 260px; overflow-y: auto; }
+  ul.lista li { padding: 6px 12px; border-bottom: 1px solid var(--fondo);
+                font-family: ui-monospace, monospace; font-size: .83rem; overflow-wrap: anywhere; }
+  ul.lista li:last-child { border-bottom: 0; }
+  #errores li { color: #8b1d17; }
+</style>
+</head>
+<body>
+<header>
+  <h1>WaterManagement · Cuadro de la red</h1>
+  <span id="hora">Conectando…</span>
+  <div class="servicios">
+    <span class="chip" id="s-api">API_Central</span>
+    <span class="chip" id="s-central">WM_Central</span>
+    <span class="chip" id="s-wmw">WM_W</span>
+    <span class="chip" id="s-ow">OpenWeather</span>
+  </div>
+</header>
+<main id="principal">
+  <div id="aviso" role="alert"></div>
+  <div class="datos">
+    <p id="resumen"></p>
+
+    <h2>Estaciones de riego</h2>
+    <div class="tabla">
+      <table>
+        <thead><tr>
+          <th>ID</th><th>Ubicación</th><th>Estado</th><th>Registrada</th><th>Autenticada</th>
+          <th>Token</th><th>Clima</th><th>Alerta</th><th class="num">Caudal (L/min)</th>
+          <th class="num">Volumen (L)</th><th>Operario</th><th>Error</th>
+        </tr></thead>
+        <tbody id="estaciones"></tbody>
+      </table>
+    </div>
+
+    <div class="rejilla">
+      <section>
+        <h2>Alertas climáticas</h2>
+        <div class="tabla"><table><thead><tr><th>WS</th><th>Ciudad</th><th class="num">Temp. (ºC)</th><th>Lluvia</th></tr></thead>
+          <tbody id="alertas"></tbody></table></div>
+      </section>
+      <section>
+        <h2>Riegos en curso</h2>
+        <div class="tabla"><table><thead><tr><th>WS</th><th>Operario</th><th>Origen</th><th class="num">Segundos</th><th class="num">Volumen (L)</th></tr></thead>
+          <tbody id="riegos"></tbody></table></div>
+      </section>
+      <section>
+        <h2>Operarios</h2>
+        <div class="tabla"><table><thead><tr><th>ID</th><th>IP</th><th>Última petición</th></tr></thead>
+          <tbody id="operarios"></tbody></table></div>
+      </section>
+    </div>
+
+    <div class="rejilla">
+      <section>
+        <h2>Errores</h2>
+        <ul class="lista" id="errores"></ul>
+      </section>
+      <section>
+        <h2>Eventos (CENTRAL y WM_W)</h2>
+        <ul class="lista" id="eventos"></ul>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+// Cada segundo se pide /api/estado al Front (que lo pide a API_Central) y se
+// repinta todo. Todo el texto se pone con textContent, nunca con innerHTML:
+// la ubicación o la ciudad las escribe alguien y podrían llevar código HTML.
+
+const $ = (id) => document.getElementById(id);
+const ETIQUETAS = {DISPONIBLE: "Disponible", REGANDO: "Regando", RESERVADA: "Reservada",
+                   FUGA: "Fuga", FUERA_SERVICIO: "Fuera de Servicio", DESCONECTADA: "Desconectada"};
+
+// Valor para enseñar: lo que falte sale como "—"; true/false como Sí/No.
+function v(valor, decimales) {
+  if (valor === null || valor === undefined || valor === "") return "—";
+  if (typeof valor === "boolean") return valor ? "Sí" : "No";
+  if (typeof valor === "number" && decimales !== undefined) return valor.toFixed(decimales);
+  return String(valor);
+}
+
+// Una línea de eventos o errores: texto, o {hora, texto}.
+function linea(item) {
+  if (item && typeof item === "object") {
+    return [item.hora, item.texto || item.mensaje || JSON.stringify(item)].filter(Boolean).join("  ");
+  }
+  return String(item);
+}
+
+function celda(fila, texto, clase) {
+  const td = document.createElement("td");
+  td.textContent = texto;
+  if (clase) td.className = clase;
+  fila.appendChild(td);
+  return td;
+}
+
+function marca(fila, texto, clase) {
+  const td = document.createElement("td");
+  if (texto) {
+    const span = document.createElement("span");
+    span.className = "marca " + clase;
+    span.textContent = texto;
+    td.appendChild(span);
+  } else {
+    td.textContent = "—";
+  }
+  fila.appendChild(td);
+}
+
+// Rellena un <tbody> con una fila por elemento. columnas: funciones que
+// sacan el texto de cada celda. Si no hay nada, una fila con 'textoVacio'.
+function tabla(id, lista, columnas, textoVacio) {
+  const cuerpo = $(id);
+  cuerpo.replaceChildren();
+  for (const item of lista) {
+    const fila = document.createElement("tr");
+    fila.className = "simple";
+    for (const [sacar, clase] of columnas) celda(fila, sacar(item), clase);
+    cuerpo.appendChild(fila);
+  }
+  if (lista.length === 0) {
+    const fila = document.createElement("tr");
+    const td = celda(fila, textoVacio, "vacio");
+    td.colSpan = columnas.length;
+    cuerpo.appendChild(fila);
+  }
+}
+
+function lista(id, elementos, textoVacio) {
+  const ul = $(id);
+  ul.replaceChildren();
+  // Lo más reciente arriba.
+  for (const item of [...elementos].reverse()) {
+    const li = document.createElement("li");
+    li.textContent = linea(item);
+    ul.appendChild(li);
+  }
+  if (elementos.length === 0) {
+    const li = document.createElement("li");
+    li.className = "vacio";
+    li.textContent = textoVacio;
+    ul.appendChild(li);
+  }
+}
+
+function servicio(id, ok) {
+  $(id).className = "chip " + (ok === true ? "ok" : ok === false ? "ko" : "");
+}
+
+function pintar(e) {
+  const estaciones = e.ws || [];
+  $("hora").textContent = "Actualizado a las " + v(e.hora);
+  servicio("s-central", e.central);
+  servicio("s-wmw", e.wm_w);
+  servicio("s-ow", e.openweather);
+
+  // Resumen: cuántas WS hay en cada estado.
+  const cuenta = {};
+  for (const ws of estaciones) cuenta[ws.estado] = (cuenta[ws.estado] || 0) + 1;
+  $("resumen").textContent = Object.keys(ETIQUETAS).filter((k) => cuenta[k])
+      .map((k) => ETIQUETAS[k] + ": " + cuenta[k]).join(" · ") || "Sin estaciones";
+
+  const cuerpo = $("estaciones");
+  cuerpo.replaceChildren();
+  for (const ws of estaciones) {
+    const clima = ws.clima || {};
+    const fila = document.createElement("tr");
+    fila.className = "fila " + ws.estado;
+    celda(fila, v(ws.ws_id));
+    celda(fila, v(ws.ubicacion));
+    celda(fila, ETIQUETAS[ws.estado] || v(ws.estado));
+    celda(fila, v(ws.registrada));
+    celda(fila, v(ws.autenticada));
+    marca(fila, ws.token, ws.token);
+    celda(fila, clima.ciudad ? `${clima.ciudad} · ${v(clima.temp, 1)} ºC${clima.lluvia ? " · lluvia" : ""}` : "—");
+    marca(fila, clima.alerta ? "ALERTA" : "", "alerta");
+    celda(fila, v(ws.caudal, 1), "num");
+    celda(fila, v(ws.volumen, 2), "num");
+    celda(fila, v(ws.operario));
+    marca(fila, ws.error, "error");
+    cuerpo.appendChild(fila);
+  }
+  if (estaciones.length === 0) {
+    const fila = document.createElement("tr");
+    celda(fila, "No hay estaciones registradas.", "vacio").colSpan = 12;
+    cuerpo.appendChild(fila);
+  }
+
+  const conAlerta = estaciones.filter((ws) => ws.clima && ws.clima.alerta);
+  tabla("alertas", conAlerta, [
+    [(ws) => v(ws.ws_id)], [(ws) => v(ws.clima.ciudad)],
+    [(ws) => v(ws.clima.temp, 1), "num"], [(ws) => v(ws.clima.lluvia)],
+  ], "Sin alertas: el clima permite regar en todas las estaciones.");
+  tabla("riegos", e.riegos || [], [
+    [(r) => v(r.ws_id)], [(r) => v(r.fo_id)], [(r) => v(r.origen)],
+    [(r) => v(r.segundos), "num"], [(r) => v(r.volumen, 2), "num"],
+  ], "Ningún riego en marcha.");
+  tabla("operarios", e.operarios || [], [
+    [(o) => v(o.fo_id)], [(o) => v(o.ip)], [(o) => v(o.ultima_peticion)],
+  ], "Ningún operario todavía.");
+  lista("errores", e.errores || [], "Sin errores.");
+  lista("eventos", e.eventos || [], "Sin eventos.");
+}
+
+let ultimaHora = null;      // hora de los últimos datos buenos
+
+function avisar(texto) {
+  $("aviso").textContent = texto;
+  $("aviso").classList.toggle("visible", Boolean(texto));
+  $("principal").classList.toggle("antiguo", Boolean(texto) && ultimaHora !== null);
+}
+
+async function actualizar() {
+  let respuesta;
+  try {
+    const r = await fetch("/api/estado", {cache: "no-store"});
+    respuesta = await r.json();
+    if (!r.ok) throw respuesta;
+  } catch (err) {
+    // err: el JSON de error del Front ({error, origen, detalle}) o un fallo
+    // de red (el Front mismo no responde).
+    const error = err && err.error ? err : {error: "El Front no responde", origen: "front"};
+    servicio("s-api", error.origen === "central" ? true : false);
+    if (error.origen === "central") servicio("s-central", false);
+    const desde = ultimaHora ? ` Datos de las ${ultimaHora}.` : "";
+    avisar(`${error.error}${error.detalle ? " (" + error.detalle + ")" : ""}.${desde}`);
+    return;
+  }
+  servicio("s-api", true);
+  pintar(respuesta);
+  ultimaHora = v(respuesta.hora);
+  avisar("");
+}
+
+actualizar();
+setInterval(actualizar, 1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "wm-front",
+  "version": "1.0.0",
+  "description": "WaterManagement: Front de solo lectura que consulta API_Central",
+  "private": true,
+  "main": "servidor.js",
+  "scripts": {
+    "start": "node servidor.js",
+    "test": "node --test test/servidor.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "5.3.0"
+  }
+}

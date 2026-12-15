@@ -19,6 +19,8 @@ WM_Central/      CENTRAL: WM_Central.py, sockets, Kafka, BD, panel web, Dockerfi
 WM_WS/WS_M/      Monitor de una WS (WM_WS_M.py) + Dockerfile
 WM_WS/WS_E/      Engine de una WS (WM_WS_E.py) + Dockerfile
 WM_FO/           Aplicación del operario (WM_FO.py, peticiones.txt) + Dockerfile
+WM_Registry/     Release 2: alta y baja de las WS (API REST, HTTPS) + Dockerfile
+WM_Front/        Release 2: página de monitorización (Node.js + Express) + Dockerfile
 common/          Código compartido: protocolo de tramas, mensajes Kafka, utilidades
 tests/           Tests (pytest), sin necesidad de Kafka
 docs/            Enunciado, contrato entre módulos y guía de Railway
@@ -117,7 +119,13 @@ python -m WM_Registry.WM_Registry --puerto 8443        # con WM_REGISTRY_API_KEY
 python -m WM_WS.WS_M.WM_WS_M 9100 127.0.0.1:9000 WS-04 --ubicacion "River Park" --registry http://127.0.0.1:8443
 python -m WM_WS.WS_E.WM_WS_E 127.0.0.1:9092 127.0.0.1:9100
 python -m WM_FO.WM_FO 127.0.0.1:9092 FO-12
+
+cd WM_Front && npm install                            # Front (Node.js 20 o más)
+API_CENTRAL_URL=http://127.0.0.1:8000 npm start       # en http://127.0.0.1:3000
 ```
+
+Para probar el Front sin API_Central: `node WM_Front/test/api_falsa.js 8000`
+(datos de ejemplo con la forma del contrato).
 
 ## 3. Uso
 
@@ -195,5 +203,6 @@ python -m pytest tests
 ```
 
 No necesitan Kafka: usan un productor falso y sockets en `localhost`.
+Los del Front (Node.js): `cd WM_Front && npm test`.
 Los de la guía de corrección están en `test_resiliencia_central.py`,
 `test_engine.py`, `test_fo_resiliencia.py` y `test_monitor_registro.py`.
