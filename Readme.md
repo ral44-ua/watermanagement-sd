@@ -118,17 +118,21 @@ pip install -r requirements.txt
 
 docker compose up -d                                  # Kafka local
 python -m WM_Central.WM_Central 9000 127.0.0.1:9092   # panel web en http://127.0.0.1:8080
-python -m WM_Registry.WM_Registry --puerto 8443        # con WM_REGISTRY_API_KEY y WM_TOKEN_SECRET
+python -m WM_Registry.WM_Registry --puerto 8443        # con WM_REGISTRY_API_KEY y WM_TOKEN_SECRET;
+                                                      # con WM_CENTRAL_URL=http://127.0.0.1:8080 y
+                                                      # WM_INTERNO_CLAVE avisa a CENTRAL de altas y bajas
+python -m API_Central.API_Central --puerto 5000         # con WM_INTERNO_CLAVE y WM_API_KEY
 python -m WM_WS.WS_M.WM_WS_M 9100 127.0.0.1:9000 WS-04 --ubicacion "River Park" --registry http://127.0.0.1:8443
 python -m WM_WS.WS_E.WM_WS_E 127.0.0.1:9092 127.0.0.1:9100
 python -m WM_FO.WM_FO 127.0.0.1:9092 FO-12
 
 cd WM_Front && npm install                            # Front (Node.js 20 o más)
-API_CENTRAL_URL=http://127.0.0.1:8000 npm start       # en http://127.0.0.1:3000
+API_CENTRAL_URL=http://127.0.0.1:5000 npm start       # en http://127.0.0.1:3000
 ```
 
-Para probar el Front sin API_Central: `node WM_Front/test/api_falsa.js 8000`
-(datos de ejemplo con la forma del contrato).
+Para probar el Front sin CENTRAL: `node WM_Front/test/api_falsa.js 8000` y
+`API_CENTRAL_URL=http://127.0.0.1:8000` (datos de ejemplo con la misma forma
+que el `GET /estado` de API_Central).
 
 ## 3. Uso
 

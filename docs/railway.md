@@ -13,12 +13,25 @@ en los PCs del laboratorio. Esta guía cubre la parte de Railway.
                      └─ volumen /data  →  wm_central.db (SQLite)
 ```
 
-Dos servicios en el mismo proyecto de Railway:
+Servicios en el mismo proyecto de Railway (los dos primeros, Release 1):
 
 | Servicio | De dónde sale | Puertos públicos |
 |---|---|---|
 | `kafka` | imagen `apache/kafka:3.9.1` (la misma que en local) | TCP proxy → 9092 |
 | `wm-central` | este repositorio de GitHub (`WM_Central/Dockerfile`) | TCP proxy → 9000 (Monitores) y dominio web → 8080 (panel) |
+| `wm-registry` | `WM_Registry/Dockerfile` (R2, apartado 2b) | dominio web → 8443 (alta y baja de las WS) |
+| `wm-api` | `API_Central/Dockerfile` (R2, apartado 2c) | dominio web → 5000 (API REST pública) |
+| `wm-front` | `WM_Front/Dockerfile` (R2, apartado 2d) | dominio web → 3000 (página de monitorización) |
+
+Release 2, quién habla con quién dentro de Railway (red interna
+`*.railway.internal`, no sale a Internet):
+
+```
+ navegador ──https──► wm-front ──► wm-api ──► wm-central ◄── wm-registry
+                                     ▲        (/interno)     (avisos de alta y baja)
+ WM_W (PC 1) ──https─────────────────┘
+ Monitor (PC 2) ──https──► wm-registry (alta, token)   ──TLS──► wm-central (AUTH)
+```
 
 **Por qué TCP proxy:** Railway da por defecto direcciones web (HTTP). Kafka y
 nuestros sockets no son HTTP, son TCP. El *TCP proxy* da una dirección pública
@@ -192,6 +205,8 @@ requirements.txt
    WM_REGISTRY_API_KEY=pon-aqui-una-clave-larga
    WM_TOKEN_SECRET=pon-aqui-un-secreto-de-32-caracteres-o-mas
    WM_TOKEN_DURACION_S=3600
+   WM_CENTRAL_URL=http://wm-central.railway.internal:8080
+   WM_INTERNO_CLAVE=el-mismo-valor-que-en-wm-central
    ```
 
    - `WM_REGISTRY_API_KEY`: la que envían el Monitor y Postman en la cabecera
@@ -199,6 +214,11 @@ requirements.txt
    - `WM_TOKEN_SECRET`: firma los tokens. **CENTRAL tiene que tener el mismo
      valor** (variable `WM_TOKEN_SECRET` en `wm-central`) para poder
      comprobarlos. Mínimo 32 caracteres.
+   - `WM_CENTRAL_URL` y `WM_INTERNO_CLAVE`: Registry avisa a CENTRAL de cada
+     alta y baja (`PUT`/`DELETE /interno/ws/WS-04`) por la red interna. Si
+     CENTRAL está caída, el aviso queda apuntado en la BD de Registry y se
+     reintenta cada 5 s. La clave interna es la misma que en `wm-central` y
+     `wm-api`.
    - Las claves no van en el código ni en el repositorio: solo aquí.
 3. **Volumen:** *Attach Volume* → mount path **`/data`** (la BD es
    `/data/wm_registry.db`).
@@ -217,38 +237,8 @@ requirements.txt
    curl https://algo.up.railway.app/
    curl -X PUT https://algo.up.railway.app/ws/WS-04 -H "Authorization: Bearer <clave>" -H "Content-Type: application/json" -d '{"ubicacion":"River Park"}'
    ```
-   El primero responde `{"ok":true,"servicio":"WM_Registry"}`; el segundo, el
-   token. En Postman: *Authorization → Bearer Token* y *Body → raw → JSON*.
-
-## 2c. Servicio `wm-front` (Release 2)
-
-La página de monitorización (Node.js). Solo lee: pide el estado a API_Central
-por la red interna de Railway, así que no necesita volumen ni claves.
-
-1. **+ Create → GitHub Repo** → el mismo repositorio. Nombre: `wm-front`.
-2. **Variables** (*Raw Editor*):
-
-   ```
-   RAILWAY_DOCKERFILE_PATH=WM_Front/Dockerfile
-   PORT=3000
-   API_CENTRAL_URL=http://wm-api.railway.internal:PUERTO
-   ```
-
-   `PUERTO` es el puerto en el que escucha API_Central (servicio `wm-api`).
-   Por la red interna (`*.railway.internal`) va sin TCP proxy ni dominio.
-3. **Red:** *Settings → Networking → Generate Domain* → puerto **3000**. Te da
-   `https://algo.up.railway.app`: es la **dirección del Front** (se abre en el
-   navegador, también desde eduroam: es el puerto 443).
-4. **Watch Paths:**
-   ```
-   WM_Front/**
-   ```
-   (No depende de `common/` ni de `requirements.txt`: es Node.js.)
-5. Comprobar: abrir la dirección en el navegador. Si API_Central está parada,
-   la página lo dice en rojo («API_Central no responde») y sigue enseñando los
-   últimos datos, atenuados; cuando vuelve, se recupera sola.
-
----
+   El primero responde `{"ok":true,"servicio":"WM_Registry","avisos_pendientes":0}`
+   (si no es 0, CENTRAL no está recibiendo los avisos); el segundo, el token. En Postman: *Authorization → Bearer Token* y *Body → raw → JSON*.
 
 ## 2c. Servicio `wm-api` (API_Central, Release 2)
 
@@ -276,6 +266,37 @@ por la red interna de Railway, así que no necesita volumen ni claves.
 6. Comprobar: `curl https://<dominio>/estado` tiene que devolver el JSON con
    `"central": true`. En Postman, los GET no llevan clave; los PUT y DELETE de
    `/clima/...` llevan *Authorization → Bearer Token* = `WM_API_KEY`.
+
+---
+
+## 2d. Servicio `wm-front` (Release 2)
+
+La página de monitorización (Node.js). Solo lee: pide el estado a API_Central
+por la red interna de Railway, así que no necesita volumen ni claves.
+
+1. **+ Create → GitHub Repo** → el mismo repositorio. Nombre: `wm-front`.
+2. **Variables** (*Raw Editor*):
+
+   ```
+   RAILWAY_DOCKERFILE_PATH=WM_Front/Dockerfile
+   PORT=3000
+   API_CENTRAL_URL=http://wm-api.railway.internal:5000
+   ```
+
+   El Front llega a API_Central (servicio `wm-api`, puerto 5000) por la red
+   interna (`*.railway.internal`): sin TCP proxy ni dominio, y el navegador
+   nunca ve esa dirección.
+3. **Red:** *Settings → Networking → Generate Domain* → puerto **3000**. Te da
+   `https://algo.up.railway.app`: es la **dirección del Front** (se abre en el
+   navegador, también desde eduroam: es el puerto 443).
+4. **Watch Paths:**
+   ```
+   WM_Front/**
+   ```
+   (No depende de `common/` ni de `requirements.txt`: es Node.js.)
+5. Comprobar: abrir la dirección en el navegador. Si API_Central está parada,
+   la página lo dice en rojo («API_Central no responde») y sigue enseñando los
+   últimos datos, atenuados; cuando vuelve, se recupera sola.
 
 ---
 
@@ -342,4 +363,6 @@ desde el menú de WM_W o editando el fichero.
 | El Monitor dice que el certificado no es el esperado (MITM) | Su imagen tiene otro `central.crt`: reconstruye la imagen del Monitor con el del repo. |
 | API_Central devuelve 502 «no tienen la misma WM_INTERNO_CLAVE» | Pon el mismo valor en `wm-api` y `wm-central`. |
 | API_Central devuelve 503 | CENTRAL está caída o `WM_CENTRAL_URL` está mal (red interna, puerto 8080). |
+| `GET /` de Registry da `avisos_pendientes` > 0 | Registry no llega a CENTRAL: revisa `WM_CENTRAL_URL` (red interna, puerto 8080) y que `WM_INTERNO_CLAVE` sea la misma en los dos. El log de Registry dice cuál de las dos. |
+| El Front dice «API_Central no responde» | `API_CENTRAL_URL` de `wm-front` mal (tiene que ser `http://wm-api.railway.internal:5000`) o `wm-api` parado. |
 | WM_W: «API key no válida o aún no activada» | Las API keys nuevas de OpenWeather tardan un rato en activarse. |

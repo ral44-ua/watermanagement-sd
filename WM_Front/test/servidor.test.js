@@ -33,7 +33,7 @@ test("reenvía el estado de API_Central", async (t) => {
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("cache-control"), "no-store");
   const estado = await r.json();
-  assert.equal(estado.ws.length, 5);
+  assert.equal(estado.ws.length, 6);
   assert.equal(estado.ws[1].estado, "REGANDO");
 });
 
@@ -54,6 +54,20 @@ test("API_Central caída: 503 con el motivo", async (t) => {
   const error = await r.json();
   assert.equal(error.error, "API_Central no responde");
   assert.equal(error.origen, "api");
+});
+
+test("error de API_Central: se enseña su mensaje", async (t) => {
+  const http = require("node:http");
+  const api = http.createServer((req, res) => {
+    res.writeHead(502, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: false, mensaje: "API_Central y CENTRAL no tienen la misma WM_INTERNO_CLAVE" }));
+  }).listen(0, "127.0.0.1");
+  const [, urlApi] = await escuchando(api);
+  const [srv, url] = await front(urlApi);
+  t.after(() => cerrar(api, srv));
+  const r = await fetch(url + "/api/estado");
+  assert.equal(r.status, 502);
+  assert.match((await r.json()).detalle, /WM_INTERNO_CLAVE/);
 });
 
 test("CENTRAL caída (API_Central responde 503)", async (t) => {

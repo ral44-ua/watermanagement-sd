@@ -40,7 +40,8 @@ function motivo(err) {
   if (err.name === "TimeoutError") return `no contesta en ${TIMEOUT_API_MS / 1000} s`;
   const causa = err.cause || {};
   // En Windows, "localhost" prueba IPv6 e IPv4: el código va en errors[0].
-  return causa.code || (causa.errors && causa.errors[0] && causa.errors[0].code) || err.message;
+  return causa.code || (causa.errors && causa.errors[0] && causa.errors[0].code)
+      || causa.message || err.message;
 }
 
 /**
@@ -80,8 +81,11 @@ function crearApp(urlApi) {
       return res.status(503).json({ error: "WM_Central no responde", origen: "central" });
     }
     try {
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      res.json(await r.json());
+      const datos = await r.json();
+      // API_Central explica sus errores en "mensaje" (p. ej. 502 si la clave
+      // interna no coincide con la de CENTRAL): se enseña tal cual.
+      if (!r.ok) throw new Error(datos.mensaje || `HTTP ${r.status}`);
+      res.json(datos);
     } catch (err) {
       res.status(502).json({ error: "Respuesta de API_Central no válida", origen: "api",
                              detalle: err.message });

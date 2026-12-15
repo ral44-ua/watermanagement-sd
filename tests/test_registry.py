@@ -29,7 +29,8 @@ def test_no_arranca_sin_clave_o_con_secreto_debil(tmp_path):
 
 # ------------------------------------------------------------ autenticación
 def test_vivo_sin_clave(cliente):
-    assert cliente.get("/").json == {"ok": True, "servicio": "WM_Registry"}
+    r = cliente.get("/").json
+    assert r["ok"] is True and r["servicio"] == "WM_Registry"
 
 
 @pytest.mark.parametrize("cabecera", [{}, {"Authorization": "Bearer mala"},

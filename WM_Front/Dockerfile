@@ -3,8 +3,8 @@
 #
 # Se construye desde la RAÍZ del repo, como las demás imágenes:
 #     docker build -f WM_Front/Dockerfile -t wm-front .
-# Probar en local (con API_Central, o la falsa: node WM_Front/test/api_falsa.js 8000):
-#     docker run --rm -p 3000:3000 -e API_CENTRAL_URL=http://host.docker.internal:8000 wm-front
+# Probar en local (con API_Central en el puerto 5000 de este PC):
+#     docker run --rm -p 3000:3000 -e API_CENTRAL_URL=http://host.docker.internal:5000 wm-front
 #
 # En Railway: RAILWAY_DOCKERFILE_PATH=WM_Front/Dockerfile, la variable
 # API_CENTRAL_URL y "Generate Domain" (ver docs/railway.md).

@@ -4,8 +4,10 @@
 #     docker build -f WM_Registry/Dockerfile -t wm-registry .
 # Probar en local:
 #     docker run --rm -p 8443:8443 -e WM_REGISTRY_API_KEY=... -e WM_TOKEN_SECRET=... wm-registry
+# (y -e WM_CENTRAL_URL=... -e WM_INTERNO_CLAVE=... para que avise a CENTRAL
+# de las altas y bajas)
 #
-# En Railway: variable RAILWAY_DOCKERFILE_PATH=WM_Registry/Dockerfile, las dos
+# En Railway: variable RAILWAY_DOCKERFILE_PATH=WM_Registry/Dockerfile, las
 # claves en Variables, un volumen montado en /data y "Generate Domain" al
 # puerto 8443. Railway da el https:// (ver docs/railway.md).
 

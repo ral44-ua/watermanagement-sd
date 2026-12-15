@@ -24,6 +24,7 @@
   .chip.ok::before { color: var(--verde); }
   .chip.ko { border-color: var(--rojo); color: var(--rojo); }
   .chip.ko::before { color: var(--rojo); }
+  #ow-detalle { font-size: .8rem; color: var(--rojo); align-self: center; }
   main { padding: 14px 16px 40px; max-width: 1300px; }
   #aviso { display: none; margin: 0 0 12px; padding: 10px 14px; border-radius: 8px;
            background: #fdecea; border: 1px solid var(--rojo); color: #8b1d17; font-weight: 600; }
@@ -63,6 +64,7 @@
                 font-family: ui-monospace, monospace; font-size: .83rem; overflow-wrap: anywhere; }
   ul.lista li:last-child { border-bottom: 0; }
   #errores li { color: #8b1d17; }
+  #errores li.vacio { color: var(--suave); }
 </style>
 </head>
 <body>
@@ -74,6 +76,7 @@
     <span class="chip" id="s-central">WM_Central</span>
     <span class="chip" id="s-wmw">WM_W</span>
     <span class="chip" id="s-ow">OpenWeather</span>
+    <span id="ow-detalle"></span>
   </div>
 </header>
 <main id="principal">
@@ -85,9 +88,10 @@
     <div class="tabla">
       <table>
         <thead><tr>
-          <th>ID</th><th>Ubicación</th><th>Estado</th><th>Registrada</th><th>Autenticada</th>
-          <th>Token</th><th>Clima</th><th>Alerta</th><th class="num">Caudal (L/min)</th>
-          <th class="num">Volumen (L)</th><th>Operario</th><th>Error</th>
+          <th>ID</th><th>Ubicación</th><th>Estado</th><th>Motivo</th><th>Registrada</th>
+          <th>Autenticada</th><th>Token</th><th>Clima</th><th>Alerta</th>
+          <th class="num">Caudal (L/min)</th><th class="num">Volumen (L)</th>
+          <th class="num">Agua total (L)</th><th>Operario</th><th>Error</th>
         </tr></thead>
         <tbody id="estaciones"></tbody>
       </table>
@@ -96,17 +100,17 @@
     <div class="rejilla">
       <section>
         <h2>Alertas climáticas</h2>
-        <div class="tabla"><table><thead><tr><th>WS</th><th>Ciudad</th><th class="num">Temp. (ºC)</th><th>Lluvia</th></tr></thead>
+        <div class="tabla"><table><thead><tr><th>WS</th><th>Ciudad</th><th class="num">Temp. (ºC)</th><th>Tiempo</th></tr></thead>
           <tbody id="alertas"></tbody></table></div>
       </section>
       <section>
         <h2>Riegos en curso</h2>
-        <div class="tabla"><table><thead><tr><th>WS</th><th>Operario</th><th>Origen</th><th class="num">Segundos</th><th class="num">Volumen (L)</th></tr></thead>
+        <div class="tabla"><table><thead><tr><th>WS</th><th>Operario</th><th class="num">Caudal (L/min)</th><th class="num">Volumen (L)</th></tr></thead>
           <tbody id="riegos"></tbody></table></div>
       </section>
       <section>
         <h2>Operarios</h2>
-        <div class="tabla"><table><thead><tr><th>ID</th><th>IP</th><th>Última petición</th></tr></thead>
+        <div class="tabla"><table><thead><tr><th>ID</th><th>Nombre</th><th>Regando en</th></tr></thead>
           <tbody id="operarios"></tbody></table></div>
       </section>
     </div>
@@ -139,6 +143,21 @@ function v(valor, decimales) {
   if (typeof valor === "boolean") return valor ? "Sí" : "No";
   if (typeof valor === "number" && decimales !== undefined) return valor.toFixed(decimales);
   return String(valor);
+}
+
+// "2026-12-15T09:01:13+00:00" (UTC, la da API_Central) -> "10:01:13" en la
+// hora de este navegador. Si no es una fecha, se deja tal cual.
+function hora(texto) {
+  const fecha = new Date(texto);
+  return texto && String(texto).includes("T") && !isNaN(fecha)
+      ? fecha.toLocaleTimeString("es-ES") : v(texto);
+}
+
+// "Alicante · 15.0 ºC · cielo claro"
+function textoClima(c) {
+  if (!c || !c.ciudad) return "—";
+  const tiempo = c.descripcion || (c.lluvia ? "lluvia" : "");
+  return `${c.ciudad} · ${v(c.temp, 1)} ºC` + (tiempo ? " · " + tiempo : "");
 }
 
 // Una línea de eventos o errores: texto, o {hora, texto}.
@@ -206,16 +225,19 @@ function lista(id, elementos, textoVacio) {
   }
 }
 
-function servicio(id, ok) {
+function servicio(id, ok, detalle) {
   $(id).className = "chip " + (ok === true ? "ok" : ok === false ? "ko" : "");
+  $(id).title = detalle || "";
 }
 
 function pintar(e) {
   const estaciones = e.ws || [];
-  $("hora").textContent = "Actualizado a las " + v(e.hora);
+  $("hora").textContent = "Actualizado a las " + hora(e.hora);
   servicio("s-central", e.central);
   servicio("s-wmw", e.wm_w);
-  servicio("s-ow", e.openweather);
+  servicio("s-ow", e.openweather, e.openweather_detalle);
+  // Si OpenWeather falla, por qué (API key, ciudad no encontrada...).
+  $("ow-detalle").textContent = e.openweather === false ? v(e.openweather_detalle) : "";
 
   // Resumen: cuántas WS hay en cada estado.
   const cuenta = {};
@@ -231,36 +253,39 @@ function pintar(e) {
     fila.className = "fila " + ws.estado;
     celda(fila, v(ws.ws_id));
     celda(fila, v(ws.ubicacion));
-    celda(fila, ETIQUETAS[ws.estado] || v(ws.estado));
+    celda(fila, ws.etiqueta || ETIQUETAS[ws.estado] || v(ws.estado));
+    celda(fila, v(ws.detalle));
     celda(fila, v(ws.registrada));
     celda(fila, v(ws.autenticada));
     marca(fila, ws.token, ws.token);
-    celda(fila, clima.ciudad ? `${clima.ciudad} · ${v(clima.temp, 1)} ºC${clima.lluvia ? " · lluvia" : ""}` : "—");
+    celda(fila, textoClima(clima));
     marca(fila, clima.alerta ? "ALERTA" : "", "alerta");
     celda(fila, v(ws.caudal, 1), "num");
     celda(fila, v(ws.volumen, 2), "num");
+    celda(fila, v(ws.agua_total, 2), "num");
     celda(fila, v(ws.operario));
     marca(fila, ws.error, "error");
     cuerpo.appendChild(fila);
   }
   if (estaciones.length === 0) {
     const fila = document.createElement("tr");
-    celda(fila, "No hay estaciones registradas.", "vacio").colSpan = 12;
+    celda(fila, "No hay estaciones registradas.", "vacio").colSpan = 14;
     cuerpo.appendChild(fila);
   }
 
   const conAlerta = estaciones.filter((ws) => ws.clima && ws.clima.alerta);
   tabla("alertas", conAlerta, [
     [(ws) => v(ws.ws_id)], [(ws) => v(ws.clima.ciudad)],
-    [(ws) => v(ws.clima.temp, 1), "num"], [(ws) => v(ws.clima.lluvia)],
+    [(ws) => v(ws.clima.temp, 1), "num"],
+    [(ws) => v(ws.clima.descripcion || (ws.clima.lluvia ? "lluvia" : ""))],
   ], "Sin alertas: el clima permite regar en todas las estaciones.");
   tabla("riegos", e.riegos || [], [
-    [(r) => v(r.ws_id)], [(r) => v(r.fo_id)], [(r) => v(r.origen)],
-    [(r) => v(r.segundos), "num"], [(r) => v(r.volumen, 2), "num"],
+    [(r) => v(r.ws_id)], [(r) => v(r.operario)],
+    [(r) => v(r.caudal, 1), "num"], [(r) => v(r.volumen, 2), "num"],
   ], "Ningún riego en marcha.");
   tabla("operarios", e.operarios || [], [
-    [(o) => v(o.fo_id)], [(o) => v(o.ip)], [(o) => v(o.ultima_peticion)],
-  ], "Ningún operario todavía.");
+    [(o) => v(o.fo_id)], [(o) => v(o.nombre)], [(o) => o.regando_en ? o.regando_en : "No"],
+  ], "Ningún operario dado de alta.");
   lista("errores", e.errores || [], "Sin errores.");
   lista("eventos", e.eventos || [], "Sin eventos.");
 }
@@ -291,7 +316,7 @@ async function actualizar() {
   }
   servicio("s-api", true);
   pintar(respuesta);
-  ultimaHora = v(respuesta.hora);
+  ultimaHora = hora(respuesta.hora);
   avisar("");
 }
 
