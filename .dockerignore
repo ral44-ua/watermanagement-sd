@@ -14,3 +14,6 @@ prompts
 tests
 .claude
 peticiones_generadas
+*.key
+*.pem
+wm_w_datos

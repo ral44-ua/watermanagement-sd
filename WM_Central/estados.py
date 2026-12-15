@@ -6,10 +6,26 @@ Idea clave: NO guardamos "el estado" en una variable. Guardamos 4 banderas
 independientes (las mismas que en la BD) y el estado que se pinta se
 CALCULA con una prioridad fija:
 
-    DESCONECTADA > FUGA > FUERA_SERVICIO > REGANDO > RESERVADA > DISPONIBLE
+    REVOCADA > DESCONECTADA > FUGA > BLOQUEADA > REGANDO > RESERVADA >
+    ALERTA CLIMÁTICA > DISPONIBLE
+
+(REVOCADA, BLOQUEADA y ALERTA CLIMÁTICA se pintan las tres como
+FUERA_SERVICIO, naranja; detalle() dice cuál de ellas es.)
 
 Así las combinaciones salen solas: una WS bloqueada que tiene una fuga y se
 repara vuelve a naranja (sigue bloqueada), no a verde.
+
+Release 2 añade dos banderas persistentes más:
+  - revocada: CENTRAL ha restaurado (borrado) sus claves. Queda fuera de
+    servicio hasta que el Monitor se autentique a mano (MANUAL). Va por
+    ENCIMA de DESCONECTADA: tras revocar, el Monitor cierra su socket, pero
+    la WS tiene que seguir viéndose fuera de servicio, no gris.
+  - alerta_clima: WM_W avisa de helada o lluvia. Va por DEBAJO de REGANDO:
+    el enunciado pide que el riego en curso termine con normalidad y que
+    DESPUÉS la WS quede fuera de servicio. Es una bandera distinta de
+    "bloqueada" a propósito: activar() (orden manual de CENTRAL) no debe
+    quitar una alerta climática, y cancelar la alerta no debe desbloquear
+    una WS que CENTRAL bloqueó a mano.
 
 Cada función de evento (fuga(), bloquear()...) cambia las banderas y
 DEVUELVE una lista de acciones que CENTRAL tiene que hacer (enviar un STOP,
@@ -52,6 +68,12 @@ ENVIAR_STOP = "ENVIAR_STOP"           # STOP al Engine
 ENVIAR_BLOCK = "ENVIAR_BLOCK"         # BLOCK al Engine
 ENVIAR_ACTIVATE = "ENVIAR_ACTIVATE"   # ACTIVATE al Engine
 CERRAR_RIEGO = "CERRAR_RIEGO"         # guardar el riego en BD y RESUMEN al FO
+ENVIAR_PARADA_CLIMA = "ENVIAR_PARADA_CLIMA"   # PARADA_CLIMA al Engine (R2)
+ENVIAR_FIN_CLIMA = "ENVIAR_FIN_CLIMA"         # FIN_CLIMA al Engine (R2)
+
+# Texto del error de cifrado (guía de corrección, apartado de seguridad).
+def texto_no_comprensible(ws_id: str) -> str:
+    return f"Imposible conectar con WS {ws_id}. Mensajes no comprensibles."
 
 
 def _ahora_iso() -> str:
@@ -60,7 +82,8 @@ def _ahora_iso() -> str:
 
 class Estacion:
     def __init__(self, ws_id, ubicacion, conectada=False, fuga=False,
-                 bloqueada=False, regando=False, agua_total=0.0):
+                 bloqueada=False, regando=False, agua_total=0.0,
+                 revocada=False, alerta_clima=False, registrada=True):
         self.ws_id = ws_id
         self.ubicacion = ubicacion
         # --- banderas persistentes (también en la BD) ---
@@ -68,6 +91,9 @@ class Estacion:
         self.fuga = bool(fuga)
         self.bloqueada = bool(bloqueada)
         self.regando = bool(regando)
+        self.revocada = bool(revocada)          # R2: claves restauradas
+        self.alerta_clima = bool(alerta_clima)  # R2: helada o lluvia (WM_W)
+        self.registrada = bool(registrada)      # R2: False tras la baja en Registry
         # --- solo en memoria ---
         self.reservada = False
         self.req_actual = None       # req_id del riego reservado o en curso
@@ -83,11 +109,19 @@ class Estacion:
         # y CENTRAL lo suma al cerrar cada riego). Es la "cantidad de agua
         # suministrada" que pide la guía en el panel.
         self.agua_total = float(agua_total or 0)
+        # --- Release 2, solo en memoria ---
+        self.ip = None               # IP del PC de la WS (la manda el Monitor en el AUTH)
+        self.token_exp = None        # caducidad (epoch) del token del último AUTH
+        self.error_cifrado = False   # True: "mensajes no comprensibles"
+        self.ultimo_latido = None    # time.monotonic() del último LATIDO del Engine
+        self.clima = None            # último dato de WM_W: {ciudad, temp, lluvia...}
         self.lock = threading.RLock()
 
     # ------------------------------------------------------------ consultas
     def estado_visible(self) -> str:
         with self.lock:
+            if self.revocada:
+                return FUERA_SERVICIO
             if not self.conectada:
                 return DESCONECTADA
             if self.fuga:
@@ -98,11 +132,42 @@ class Estacion:
                 return REGANDO
             if self.reservada:
                 return RESERVADA
+            if self.alerta_clima:
+                return FUERA_SERVICIO
             return DISPONIBLE
+
+    def detalle(self) -> str:
+        """Por qué está así (texto para el panel, el Front y la API).
+
+        Sobre todo distingue los tres motivos de FUERA_SERVICIO, que se
+        pintan igual (naranja) pero se arreglan de forma distinta.
+        """
+        with self.lock:
+            partes = []
+            if not self.registrada:
+                partes.append("Dada de baja en WM_Registry")
+            if self.revocada:
+                partes.append("Claves restauradas: falta autenticación MANUAL desde el Monitor")
+            if self.error_cifrado:
+                partes.append(texto_no_comprensible(self.ws_id))
+            if self.bloqueada:
+                partes.append("Bloqueada por CENTRAL")
+            if self.alerta_clima:
+                ciudad = (self.clima or {}).get("ciudad")
+                sitio = f" en {ciudad}" if ciudad else ""
+                if self.regando:
+                    partes.append(f"Alerta climática{sitio}: fuera de servicio al acabar el riego")
+                else:
+                    partes.append(f"Alerta climática{sitio}")
+            return " · ".join(partes)
 
     def puede_regar(self) -> tuple[bool, str]:
         """Solo una WS DISPONIBLE acepta un riego. Si no, dice por qué."""
         with self.lock:
+            if not self.registrada:
+                return False, f"{self.ws_id} dada de baja"
+            if self.revocada:
+                return False, f"{self.ws_id} FUERA DE SERVICIO (claves restauradas)"
             if not self.conectada:
                 return False, f"{self.ws_id} DESCONECTADA"
             if self.fuga:
@@ -113,13 +178,19 @@ class Estacion:
                 return False, f"{self.ws_id} ya está regando"
             if self.reservada:
                 return False, f"{self.ws_id} reservada por otra petición"
+            if self.alerta_clima:
+                return False, f"{self.ws_id} FUERA DE SERVICIO por alerta climática"
+            if self.error_cifrado:
+                # Si CENTRAL y el Engine no se entienden, el START no llegaría.
+                return False, texto_no_comprensible(self.ws_id)
             return True, ""
 
     def flags(self) -> dict:
-        """Las 4 banderas, tal como se guardan en la BD."""
+        """Las banderas, tal como se guardan en la BD."""
         with self.lock:
             return {"conectada": self.conectada, "fuga": self.fuga,
-                    "bloqueada": self.bloqueada, "regando": self.regando}
+                    "bloqueada": self.bloqueada, "regando": self.regando,
+                    "revocada": self.revocada, "alerta_clima": self.alerta_clima}
 
     def datos_riego(self) -> dict | None:
         """Copia de los datos del riego actual (o None si no hay).
@@ -167,7 +238,7 @@ class Estacion:
         return acciones
 
     # --------------------------------------------- eventos (desde el socket)
-    def autenticada(self) -> list:
+    def autenticada(self, manual: bool = False) -> list:
         """El Monitor se ha autenticado (AUTH): DESCONECTADA -> DISPONIBLE.
 
         Si estaba bloqueada en BD, la bandera sigue puesta y se verá
@@ -181,6 +252,11 @@ class Estacion:
         with self.lock:
             self.conectada = True
             self.fuga = False
+            self.error_cifrado = False      # clave recién entregada: aún no hay error
+            if manual:
+                # La autenticación MANUAL es lo único que saca a una WS del
+                # estado "claves restauradas" (quien llama ya lo ha comprobado).
+                self.revocada = False
             if not self.regando:
                 self._limpiar_riego()
             self.ultimo_alive = time.monotonic()
@@ -314,6 +390,49 @@ class Estacion:
             self._limpiar_riego()
             return [CANCELAR_TIMER, ENVIAR_DENEGADA]
 
+    # ------------------------------------------------ Release 2: claves y clima
+    def revocar(self) -> list:
+        """Restaurar claves (D3): la WS queda FUERA DE SERVICIO y lo que
+        hubiera en marcha se corta (STOP + RESUMEN, o DENEGADA si solo estaba
+        reservada). Quien llama manda esas órdenes ANTES de borrar la clave:
+        después ya no se podrían cifrar."""
+        with self.lock:
+            self.revocada = True
+            self.error_cifrado = False      # ya no hay clave con la que fallar
+            return self._cortar()
+
+    def iniciar_alerta_clima(self) -> list:
+        """WM_W avisa de helada o lluvia (D5). El riego en curso NO se corta:
+        termina solo y entonces la WS queda fuera de servicio (por la
+        prioridad de estado_visible). Al Engine se le avisa con PARADA_CLIMA."""
+        with self.lock:
+            if self.alerta_clima:
+                return []                   # ya estaba en alerta: no se repite
+            self.alerta_clima = True
+            return [ENVIAR_PARADA_CLIMA]
+
+    def cancelar_alerta_clima(self) -> list:
+        """El clima vuelve a ser bueno: la WS se restaura (FIN_CLIMA).
+        Si además estaba bloqueada a mano, sigue bloqueada."""
+        with self.lock:
+            if not self.alerta_clima:
+                return []
+            self.alerta_clima = False
+            return [ENVIAR_FIN_CLIMA]
+
+    def baja(self) -> list:
+        """WM_Registry ha dado de baja la WS: se corta lo que hubiera."""
+        with self.lock:
+            self.registrada = False
+            return self._cortar()
+
+    def alta(self, ubicacion: str) -> list:
+        """WM_Registry ha dado de alta (o de nuevo) la WS."""
+        with self.lock:
+            self.registrada = True
+            self.ubicacion = ubicacion
+            return []
+
     # ------------------------------------------- órdenes del operador de CENTRAL
     def bloquear(self) -> list:
         """-> FUERA_SERVICIO. Se avisa al Engine y se corta el riego si lo hay."""
@@ -345,7 +464,8 @@ class Red:
         for f in filas_bd:
             self.estaciones[f["ws_id"]] = Estacion(
                 f["ws_id"], f["ubicacion"], f["conectada"], f["fuga"],
-                f["bloqueada"], f["regando"], f.get("agua_total", 0.0))
+                f["bloqueada"], f["regando"], f.get("agua_total", 0.0),
+                f.get("revocada", 0), f.get("alerta_clima", 0), f.get("registrada", 1))
 
     def get(self, ws_id) -> Estacion | None:
         with self.lock:

@@ -19,14 +19,27 @@ from WM_Central.db import BD
 from WM_Central.estados import Red
 from WM_Central.kafka_central import KafkaCentral
 from common import mensajes as m
+from common.cifrado import abrir_sobre, es_sobre
 
 
 class ProducerFalso:
-    def __init__(self):
+    """Guarda lo que se "publica". Release 2: las órdenes a las WS van
+    cifradas; si se le da la Central (self.central), abre cada sobre con la
+    clave de su WS y guarda el mensaje en claro. Así los tests comprueban el
+    contenido igual que antes, y además que iba cifrado (self.cifrados)."""
+
+    def __init__(self, central=None):
         self.enviados = []           # (topic, key, dict)
+        self.cifrados = []           # (topic, key) de los que iban en sobre
+        self.central = central
 
     def produce(self, topic, key=None, value=None):
-        self.enviados.append((topic, key.decode(), json.loads(value)))
+        key = key.decode()
+        valor = json.loads(value)
+        if es_sobre(valor) and self.central is not None:
+            self.cifrados.append((topic, key))
+            valor = abrir_sobre(self.central.claves.get(key), key, topic, valor)
+        self.enviados.append((topic, key, valor))
 
     def flush(self, *args):
         pass
@@ -50,13 +63,15 @@ def entorno(tmp_path):
     bd = BD(str(tmp_path / "k.db"))
     bd.inicializar()
     central = Central(bd, Red())
-    prod = ProducerFalso()
+    prod = ProducerFalso(central)
     central.kafka = KafkaCentral(central, "falso:9092", producer=prod,
                                  seg_reserva=0.3)
-    # Dos WS autenticadas, como si sus Monitores ya se hubieran conectado.
+    # Dos WS autenticadas, como si sus Monitores ya se hubieran conectado
+    # (y con su clave de cifrado, que CENTRAL crea en el AUTH).
     for ws, sitio in (("WS-04", "River Park"), ("WS-11", "Riverside Gardens")):
         bd.registrar_ws(ws, sitio)
         est = central.red.agregar(ws, sitio)
+        central.claves.obtener_o_crear(ws)
         central.aplicar(est, est.autenticada)
     prod.enviados.clear()
     return central, prod

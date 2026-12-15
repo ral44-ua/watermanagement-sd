@@ -45,6 +45,11 @@
   #eventos { background: #fff; border: 1px solid var(--borde); border-radius: 8px; padding: 10px 14px;
              font-family: ui-monospace, monospace; font-size: .85rem; white-space: pre-wrap; margin: 0; }
   .tabla { overflow-x: auto; }
+  .detalle { font-size: .8rem; }
+  button.peligro { border-color: var(--rojo); color: var(--rojo); }
+  #errores { background: #fff4f3; border: 1px solid var(--rojo); border-radius: 8px; padding: 10px 14px;
+             font-family: ui-monospace, monospace; font-size: .85rem; white-space: pre-wrap; margin: 0; }
+  #servicios { color: var(--suave); }
 </style>
 </head>
 <body>
@@ -65,15 +70,24 @@
     <button data-orden="iniciar">Iniciar riego</button>
     <button data-orden="bloquear">Bloquear</button>
     <button data-orden="activar">Activar</button>
+    <!-- Release 2 (D3): borra la clave de la estación elegida. Queda fuera de
+         servicio hasta que su Monitor se autentique a mano. -->
+    <button data-orden="restaurar" class="peligro">Restaurar claves</button>
   </div>
   <div id="mensaje"></div>
   <div id="resumen"></div>
+  <div id="servicios"></div>
   <div class="tabla">
     <table>
       <thead><tr><th>ID</th><th>Ubicación</th><th>Estado</th><th class="num">Caudal (L/min)</th>
-                 <th class="num">Volumen (L)</th><th class="num">Agua total (L)</th><th>Operario</th></tr></thead>
+                 <th class="num">Volumen (L)</th><th class="num">Agua total (L)</th><th>Operario</th>
+                 <th>Token</th><th>Clima</th><th>Detalle</th></tr></thead>
       <tbody id="filas"></tbody>
     </table>
+  </div>
+  <div id="caja-errores" hidden>
+    <h2>Errores</h2>
+    <pre id="errores"></pre>
   </div>
   <h2>Últimos eventos</h2>
   <pre id="eventos"></pre>
@@ -127,13 +141,23 @@ function pintar(foto) {
     celda(fila, e.volumen === null ? "-" : e.volumen.toFixed(2), "num");
     celda(fila, e.agua_total.toFixed(2), "num");     // agua suministrada desde siempre
     celda(fila, e.operario || "-");
+    celda(fila, e.token || "-");
+    const c = e.clima;
+    celda(fila, c ? `${c.ciudad}: ${c.temp} ºC, ${c.descripcion}${c.alerta ? " ⚠ ALERTA" : ""}` : "-",
+          "detalle");
+    celda(fila, e.detalle || "", "detalle");
     cuerpo.appendChild(fila);
   }
   if (foto.estaciones.length === 0) {
     const fila = document.createElement("tr");
-    celda(fila, "No hay estaciones registradas: arranca un WM_WS_M.").colSpan = 7;
+    celda(fila, "No hay estaciones registradas: dad de alta una WS en WM_Registry.").colSpan = 10;
     cuerpo.appendChild(fila);
   }
+  const ow = foto.openweather;
+  $("servicios").textContent = "WM_W: " + (foto.wm_w ? "conectado" : "sin noticias")
+      + " · OpenWeather: " + (ow.ok === true ? "OK" : ow.ok === false ? "NO DISPONIBLE (" + ow.detalle + ")" : "sin datos");
+  $("caja-errores").hidden = foto.errores.length === 0;
+  $("errores").textContent = foto.errores.join("\n");
   $("eventos").textContent = foto.eventos.join("\n");
   rellenarDestinos(foto.estaciones);
 }
@@ -154,6 +178,8 @@ document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("button[data-orden]");
   if (!b) return;
   const orden = {orden: b.dataset.orden, ws_id: $("destino").value};
+  if (orden.orden === "restaurar" && !confirm("¿Restaurar las claves de " + orden.ws_id +
+      "? Quedará fuera de servicio hasta que se autentique desde su Monitor.")) return;
   if (orden.orden === "iniciar") orden.duracion_s = parseInt($("duracion").value, 10);
   try {
     const r = await fetch("/api/orden", {method: "POST",

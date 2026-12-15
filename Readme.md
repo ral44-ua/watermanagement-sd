@@ -21,6 +21,9 @@ WM_WS/WS_E/      Engine de una WS (WM_WS_E.py) + Dockerfile
 WM_FO/           Aplicación del operario (WM_FO.py, peticiones.txt) + Dockerfile
 WM_Registry/     Release 2: alta y baja de las WS (API REST, HTTPS) + Dockerfile
 WM_Front/        Release 2: página de monitorización (Node.js + Express) + Dockerfile
+API_Central/     R2: API REST pública (Front, Postman, WM_W) + Dockerfile
+WM_W/            R2: oficina meteorológica (OpenWeather cada 4 s) + Dockerfile
+certs/           R2: certificado público de CENTRAL (TLS con los Monitores)
 common/          Código compartido: protocolo de tramas, mensajes Kafka, utilidades
 tests/           Tests (pytest), sin necesidad de Kafka
 docs/            Enunciado, contrato entre módulos y guía de Railway

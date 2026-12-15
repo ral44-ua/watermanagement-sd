@@ -34,11 +34,12 @@ def arrancar_central(ruta_bd, seg_reserva=0.3):
     for ws, sitio in (("WS-04", "River Park"), ("WS-11", "Riverside Gardens")):
         bd.registrar_ws(ws, sitio)
     central = Central(bd, Red(bd.listar_estaciones()))
-    prod = ProducerFalso()
+    prod = ProducerFalso(central)
     central.kafka = KafkaCentral(central, "falso:9092", producer=prod,
                                  seg_reserva=seg_reserva)
     for ws in ("WS-04", "WS-11"):
         est = central.red.get(ws)
+        central.claves.obtener_o_crear(ws)
         central.aplicar(est, est.autenticada)
     prod.enviados.clear()
     return central, prod

@@ -21,24 +21,7 @@ from WM_Central.db import BD
 from WM_Central.estados import Red
 from WM_Central.kafka_central import KafkaCentral
 from WM_Central.panel_web import PanelWeb
-
-
-class ProducerFalso:
-    def __init__(self):
-        self.enviados = []           # (topic, key, dict)
-
-    def produce(self, topic, key=None, value=None):
-        self.enviados.append((topic, key.decode(), json.loads(value)))
-
-    def poll(self, *args):
-        pass
-
-    def flush(self, *args):
-        pass
-
-    def tipos(self, topic, key=None):
-        return [d["tipo"] for t, k, d in self.enviados
-                if t == topic and (key is None or k == key)]
+from tests.test_kafka_central import ProducerFalso
 
 
 @pytest.fixture
@@ -46,11 +29,12 @@ def central(tmp_path):
     bd = BD(str(tmp_path / "p.db"))
     bd.inicializar()
     c = Central(bd, Red())
-    c.prod = ProducerFalso()
+    c.prod = ProducerFalso(c)
     c.kafka = KafkaCentral(c, "falso:9092", producer=c.prod, seg_reserva=60)
     for ws, sitio in (("WS-04", "River Park"), ("WS-11", "Riverside Gardens")):
         bd.registrar_ws(ws, sitio)
         est = c.red.agregar(ws, sitio)
+        c.claves.obtener_o_crear(ws)
         c.aplicar(est, est.autenticada)
     c.prod.enviados.clear()
     return c
