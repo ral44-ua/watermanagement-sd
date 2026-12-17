@@ -300,6 +300,51 @@ por la red interna de Railway, así que no necesita volumen ni claves.
 
 ---
 
+## 2e. Cómo está montado en nuestro proyecto (Release 2)
+
+Proyecto de Railway `zooming-upliftment`, entorno `production`. Todos los
+servicios despliegan la rama **`main`** del repositorio (Kafka es una imagen).
+En nuestro proyecto el servicio de CENTRAL se llama **`watermanagement-sd`**
+(no `wm-central`): donde esta guía dice `wm-central`, es ese.
+
+| Servicio | Dirección pública | Volumen |
+|---|---|---|
+| `watermanagement-sd` (CENTRAL) | `https://watermanagement-sd-production-447e.up.railway.app` (panel) y TCP proxy (sockets) | `/data` |
+| `wm-registry` | `https://wm-registry-production-839f7a6a.up.railway.app` | `/data` |
+| `wm-api` (API_Central) | `https://wm-api-production-67844574.up.railway.app` | — |
+| `wm-front` | `https://wm-front-production-2c1b1499.up.railway.app` | — |
+| `kafka` | TCP proxy (ver *Settings → Networking*) | — |
+
+**Secretos:** nadie los ha tecleado. En `watermanagement-sd` los generó
+Railway con su función `${{secret(N)}}`; los demás servicios los
+**referencian** en vez de copiarlos, así que siempre coinciden:
+
+```
+# watermanagement-sd
+WM_TOKEN_SECRET=${{secret(48)}}
+WM_INTERNO_CLAVE=${{secret(40)}}
+WM_CLAVE_MAESTRA=${{secret(43, "ABC...xyz0123456789+/")}}=     # base64 de 32 bytes
+WM_CENTRAL_KEY_PEM=<la clave privada de certs/central.crt; la pone David>
+
+# wm-registry
+WM_REGISTRY_API_KEY=${{secret(40)}}
+WM_TOKEN_SECRET=${{watermanagement-sd.WM_TOKEN_SECRET}}
+WM_INTERNO_CLAVE=${{watermanagement-sd.WM_INTERNO_CLAVE}}
+WM_CENTRAL_URL=http://${{watermanagement-sd.RAILWAY_PRIVATE_DOMAIN}}:8080
+
+# wm-api
+WM_API_KEY=${{secret(40)}}
+WM_INTERNO_CLAVE=${{watermanagement-sd.WM_INTERNO_CLAVE}}
+WM_CENTRAL_URL=http://${{watermanagement-sd.RAILWAY_PRIVATE_DOMAIN}}:8080
+
+# wm-front
+API_CENTRAL_URL=http://${{wm-api.RAILWAY_PRIVATE_DOMAIN}}:5000
+```
+
+Para ver un valor (por ejemplo `WM_REGISTRY_API_KEY`, que piden los Monitores,
+o `WM_API_KEY`, que pide WM_W): servicio → *Variables* → el ojo de la
+variable.
+
 ## 3. Laboratorio: conectar las estaciones y los operarios
 
 Con las dos direcciones de Railway (ejemplo):
