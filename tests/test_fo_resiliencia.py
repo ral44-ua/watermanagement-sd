@@ -117,6 +117,42 @@ def test_modo_fichero_no_se_queda_esperando_con_central_caida(tmp_path, monkeypa
     assert fo.producer.enviados == []
 
 
+def test_modo_fichero_espera_el_final_y_4_s_entre_peticiones(tmp_path, monkeypatch):
+    """Enunciado: envía la primera, y tras su conclusión (éxito o fracaso)
+    espera 4 s y pide la siguiente. Una CENTRAL falsa deniega la primera y
+    acepta la segunda (con su RESUMEN)."""
+    import threading
+    fo = fo_de_prueba()
+    fo.vigia.latido()                         # CENTRAL viva
+    eventos = []
+    monkeypatch.setattr(wm_fo.time, "sleep", lambda s: eventos.append(("pausa", s)))
+    enviar = fo.producer.produce
+
+    def produce(topic, key=None, value=None):
+        enviar(topic, key, value)
+        pet = fo.producer.enviados[-1][2]
+        eventos.append(("envía", pet["ws_id"]))
+
+        def contestar():                      # CENTRAL contesta desde otro hilo
+            if pet["ws_id"] == "WS-04":
+                n = [m.denegada(pet["req_id"], "FO-12", "WS-04", "Estación ocupada")]
+            else:
+                n = [m.aceptada(pet["req_id"], "FO-12", "WS-11"),
+                     m.resumen(pet["req_id"], "FO-12", "WS-11", "FIN", 1.5, 5)]
+            for x in n:
+                eventos.append(("contesta", x["tipo"]))
+                fo.mostrar_notificacion(x)
+        threading.Thread(target=contestar).start()
+
+    monkeypatch.setattr(fo.producer, "produce", produce)
+    ruta = tmp_path / "p.txt"
+    ruta.write_text("WS-04#5\nWS-11#5\n", encoding="utf-8")
+    fo.modo_fichero(str(ruta))
+    assert eventos == [("envía", "WS-04"), ("contesta", "DENEGADA"),
+                       ("pausa", 4),
+                       ("envía", "WS-11"), ("contesta", "ACEPTADA"), ("contesta", "RESUMEN")]
+
+
 # ------------------------------------------------ reloj del PC desajustado
 def _hace(**kw):
     return (datetime.now(timezone.utc) - timedelta(**kw))

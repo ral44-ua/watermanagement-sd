@@ -175,6 +175,44 @@ def test_quitar_una_ws_le_quita_la_alerta(mundo):
     of.cambiar_ciudad("WS-04", None)
     of.ciclo()
     assert estado(mundo, "WS-04") == "DISPONIBLE"
+    assert mundo["central"].red.get("WS-04").clima is None
+
+
+def test_quitar_una_ws_borra_su_clima_en_central(mundo):
+    # Antes CENTRAL se quedaba con el último clima y el Front lo seguía
+    # enseñando como si fuera de ahora.
+    of = mundo["oficina"]
+    of.ciclo()
+    assert mundo["central"].red.get("WS-04").clima["ciudad"] == "Alicante"
+    of.cambiar_ciudad("WS-04", None)                    # opción 3 del menú
+    of.ciclo()
+    ws = {w["ws_id"]: w for w in mundo["central"].estado_api()["ws"]}
+    assert ws["WS-04"]["clima"] is None
+    assert ws["WS-05"]["clima"]["ciudad"] == "Alicante"  # la otra sigue
+
+
+def test_quitar_con_api_central_caida_se_avisa_al_volver(mundo):
+    of = mundo["oficina"]
+    of.ciclo()
+    url_buena = of.url_api
+    of.url_api = "http://127.0.0.1:1"                   # nadie escucha aquí
+    of.cambiar_ciudad("WS-04", None)
+    of.ciclo()
+    assert mundo["central"].red.get("WS-04").clima is not None   # no le ha llegado
+    of.url_api = url_buena
+    of.ciclo()
+    assert mundo["central"].red.get("WS-04").clima is None
+    assert not of.por_quitar
+
+
+def test_quitar_y_volver_a_poner_antes_de_avisar_no_la_quita(mundo):
+    of = mundo["oficina"]
+    of.ciclo()
+    of.cambiar_ciudad("WS-04", None)
+    of.recargar_si_cambia()                             # se apunta para quitar
+    of.cambiar_ciudad("WS-04", "Alicante,ES")           # y se vuelve a poner
+    of.ciclo()
+    assert mundo["central"].red.get("WS-04").clima["ciudad"] == "Alicante"
 
 
 def test_api_central_caida_y_vuelta_reenvia_el_estado(mundo, capsys):
@@ -205,6 +243,11 @@ def test_api_central_lectura_publica_y_escritura_con_clave(mundo):
     assert requests.put(url + "/clima/WS-04", json={"temp": "frío", "alerta": True},
                         headers={"Authorization": f"Bearer {API_KEY}"},
                         timeout=5).status_code == 400
+    # Quitar el clima de una WS: solo WM_W (con clave), y la WS tiene que existir.
+    con_clave = {"Authorization": f"Bearer {API_KEY}"}
+    assert requests.delete(url + "/clima/WS-04", timeout=5).status_code == 401
+    assert requests.delete(url + "/clima/WS-04", headers=con_clave, timeout=5).status_code == 200
+    assert requests.delete(url + "/clima/WS-99", headers=con_clave, timeout=5).status_code == 404
 
 
 def test_api_central_con_central_caida_da_503(tmp_path):

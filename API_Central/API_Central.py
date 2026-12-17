@@ -34,6 +34,7 @@ API (JSON):
   Escritura, solo WM_W ("Authorization: Bearer <WM_API_KEY>"):
     PUT    /clima/WS-04             {"ciudad","temp","lluvia","alerta","descripcion"}
     DELETE /clima/WS-04/alerta      cancelar la alerta
+    DELETE /clima/WS-04             WM_W deja de vigilar esa WS: CENTRAL olvida su clima
     PUT    /clima/openweather       {"ok": false, "detalle": "..."} si OpenWeather falla
 
 Nunca se publica el token ni la clave de una WS: solo su estado.
@@ -194,6 +195,14 @@ def crear_app(url_central: str, clave_interna: str, api_key: str) -> Flask:
         if (mal := ws_valida(ws_id)) is not None:
             return mal
         return a_central("DELETE", f"/clima/{ws_id}/alerta")
+
+    @app.delete("/clima/<ws_id>")
+    def quitar(ws_id):
+        if (mal := comprobar_api_key()) is not None:
+            return mal
+        if (mal := ws_valida(ws_id)) is not None:
+            return mal
+        return a_central("DELETE", f"/clima/{ws_id}")
 
     return app
 

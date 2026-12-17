@@ -350,6 +350,22 @@ class Central:
             self.auditar("WM_W", au.FIN_ALERTA_CLIMA, ip, ws_id=ws_id)
         return True
 
+    def quitar_clima(self, ws_id: str, ip=None) -> bool:
+        """DELETE /clima/WS-04 de WM_W: la han quitado de sus ciudades y ya no
+        vigila su clima. Se olvida el último dato (si no, el Front y el panel
+        seguirían enseñando un clima viejo como si fuera de ahora) y, si tenía
+        alerta, se quita: sin datos no tiene sentido dejarla parada."""
+        est = self.red.get(ws_id)
+        if est is None:
+            return False
+        self.cancelar_alerta_clima(ws_id, ip)
+        with est.lock:
+            habia = est.clima is not None
+            est.clima = None
+        if habia:
+            self.log(f"{ws_id}: WM_W deja de vigilar su clima")
+        return True
+
     def estado_openweather(self, ok: bool, detalle: str, ip=None) -> None:
         """PUT /clima/openweather de WM_W: OpenWeather responde o no. Se avisa
         solo en los cambios, no cada 4 s."""

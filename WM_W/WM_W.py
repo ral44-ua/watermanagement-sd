@@ -22,6 +22,8 @@ Qué hace (enunciado, "Weather Control Office"):
      cada WS a API_Central (PUT /clima/WS-04, con alerta true/false) y, cuando
      la alerta se acaba, la cancela (DELETE /clima/WS-04/alerta). CENTRAL se
      encarga de parar la WS (el riego en curso termina con normalidad).
+     Si se quita una WS del fichero, se avisa a CENTRAL (DELETE /clima/WS-04)
+     para que olvide su clima y le quite la alerta.
   4. Errores controlados, sin que el programa se caiga:
        - OpenWeather no responde, API key mala o sin activar (401), ciudad
          que no existe (404), demasiadas consultas (429): se avisa por
@@ -169,6 +171,7 @@ class OficinaClima:
         self.texto = self._leer_texto()
         self.ultimo = {}                     # ws_id -> último clima enviado
         self.alertas = set()                 # WS con alerta activa
+        self.por_quitar = set()              # WS quitadas que CENTRAL aún no sabe
         self.api_ok = None                   # ¿responde API_Central?
         self.ow_ok = None                    # ¿responde OpenWeather?
         self.parar = threading.Event()
@@ -188,8 +191,10 @@ class OficinaClima:
     # ---------------------------------------------------- fichero en caliente
     def recargar_si_cambia(self) -> None:
         """Si alguien ha editado el fichero (a mano o desde el menú), se vuelve
-        a leer. Las WS que desaparecen dejan de vigilarse y se les quita la
-        alerta: ya no sabemos su clima, y no tiene sentido dejarlas paradas."""
+        a leer. Las WS que desaparecen dejan de vigilarse y se apuntan para
+        avisar a CENTRAL (DELETE /clima/WS-04): olvida su clima y les quita la
+        alerta, porque ya no sabemos su clima y no tiene sentido dejarlas
+        paradas ni enseñar un dato viejo."""
         texto = self._leer_texto()
         if texto == self.texto:
             return
@@ -201,9 +206,8 @@ class OficinaClima:
         for ws_id in sorted(set(antes) | set(nuevas)):
             if antes.get(ws_id) != nuevas.get(ws_id):
                 log(f"[CIUDADES] {ws_id}: {antes.get(ws_id, '-')} -> {nuevas.get(ws_id, '-')}")
-        for ws_id in set(antes) - set(nuevas):
-            if ws_id in self.alertas:
-                self._cancelar(ws_id)
+        # Si una WS se quita y se vuelve a poner antes de avisar, no se quita.
+        self.por_quitar = (self.por_quitar | (set(antes) - set(nuevas))) - set(nuevas)
         if len(set(nuevas.values())) > MAX_CIUDADES_PLAN_GRATIS:
             log(f"[AVISO] Hay {len(set(nuevas.values()))} ciudades distintas: con una "
                 f"consulta cada {INTERVALO} s se pasa del límite del plan gratuito (60/min)")
@@ -237,11 +241,23 @@ class OficinaClima:
             self.alertas.discard(ws_id)
             log(f"[CLIMA] {ws_id}: fin de la alerta climática")
 
+    def _avisar_quitadas(self) -> None:
+        """Avisa a CENTRAL de las WS quitadas. Si API_Central no responde, se
+        quedan apuntadas y se reintenta en la siguiente vuelta (cada 4 s)."""
+        for ws_id in sorted(self.por_quitar):
+            if self._api("DELETE", f"/clima/{ws_id}"):
+                self.por_quitar.discard(ws_id)
+                self.alertas.discard(ws_id)
+                with self.lock:
+                    self.ultimo.pop(ws_id, None)
+                log(f"[CIUDADES] {ws_id}: CENTRAL deja de mostrar su clima")
+
     # -------------------------------------------------------- una vuelta
     def ciclo(self) -> None:
         """Una consulta completa: recarga ciudades, pregunta a OpenWeather (una
         vez por ciudad) y manda a API_Central el clima de cada WS."""
         self.recargar_si_cambia()
+        self._avisar_quitadas()
         with self.lock:
             ciudades = dict(self.ciudades)
         clima_de, errores = {}, {}
@@ -349,7 +365,7 @@ class OficinaClima:
                     print(f"{ws_id} -> {ciudad} (se aplica en la próxima consulta)")
                 else:
                     self.cambiar_ciudad(ws_id, None)
-                    print(f"{ws_id} quitada")
+                    print(f"{ws_id} quitada (CENTRAL deja de mostrar su clima en la próxima consulta)")
             elif opcion == "q":
                 return
             else:

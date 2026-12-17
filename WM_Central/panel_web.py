@@ -35,6 +35,7 @@ Rutas internas (Bearer WM_INTERNO_CLAVE):
   GET    /interno/auditoria?limite=N  últimos eventos de auditoría
   PUT    /interno/clima/WS-04         dato de clima de WM_W
   DELETE /interno/clima/WS-04/alerta  WM_W cancela la alerta
+  DELETE /interno/clima/WS-04         WM_W deja de vigilar esa WS (se olvida su clima)
   PUT    /interno/clima/openweather   WM_W dice si OpenWeather responde
   PUT    /interno/ws/WS-04            WM_Registry: alta {"ubicacion": "..."}
   DELETE /interno/ws/WS-04            WM_Registry: baja
@@ -296,6 +297,10 @@ class PanelWeb:
         elif metodo == "PUT" and len(partes) == 2 and partes[0] == "clima":
             datos = self._cuerpo_json(cuerpo)
             if not c.recibir_clima(self._ws(partes[1]), datos, ip):
+                raise ErrorPeticion(404, f"La estación {partes[1]} no existe")
+            return 200, {"ok": True}
+        elif metodo == "DELETE" and len(partes) == 2 and partes[0] == "clima":
+            if not c.quitar_clima(self._ws(partes[1]), ip):
                 raise ErrorPeticion(404, f"La estación {partes[1]} no existe")
             return 200, {"ok": True}
         elif metodo == "DELETE" and len(partes) == 3 and partes[0] == "clima" \
