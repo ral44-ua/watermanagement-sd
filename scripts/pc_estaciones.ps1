@@ -40,7 +40,7 @@ param(
     # TCP proxy de kafka (-> :9092) en Railway
     [string]$Kafka = 'thomas.proxy.rlwy.net:37949',
     # Dominio HTTPS de wm-registry en Railway (o la variable WM_REGISTRY_URL)
-    [string]$Registry = $env:WM_REGISTRY_URL,
+    [string]$Registry = $(if ($env:WM_REGISTRY_URL) { $env:WM_REGISTRY_URL } else { 'https://wm-registry-production-839f7a6a.up.railway.app' }),
     # Cuántas estaciones lanzar (1 a 10): WS-01, WS-02... cada una con su parque
     [ValidateRange(1, 10)][int]$Numero = 2,
     # O una lista a mano de 'ID|Ubicación' (entonces -Numero no se usa)

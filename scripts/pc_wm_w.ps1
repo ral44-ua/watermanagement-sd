@@ -29,7 +29,7 @@
 #>
 param(
     # Dominio público de API_Central (wm-api) en Railway
-    [string]$Api = 'https://wm-api-production.up.railway.app',
+    [string]$Api = 'https://wm-api-production-67844574.up.railway.app',
     # Para y borra WM_W de este ordenador
     [switch]$Parar
 )
