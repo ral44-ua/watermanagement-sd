@@ -41,5 +41,8 @@ ciudades.txt.tmp
 # Auditoría local de CENTRAL
 auditoria.jsonl
 
+# Claves para los PCs del aula (los scripts pc_*.ps1 las leen). El repo es público.
+claves.txt
+
 # Dependencias del Front (se instalan con npm install / npm ci)
 node_modules/

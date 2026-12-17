@@ -17,8 +17,9 @@
  y cada una tiene su parque:
    ... pc_estaciones.ps1 -Numero 5
 
- Release 2: cada Monitor se da de alta en WM_Registry (HTTPS). Antes de
- lanzar, en esta ventana (o el script la pedirá):
+ Release 2: cada Monitor se da de alta en WM_Registry (HTTPS). La clave de
+ API la coge de claves.txt (en la carpeta del repo, fuera de Git); si no
+ está, la pide. También se puede poner antes en esta ventana:
    $env:WM_REGISTRY_API_KEY = 'la clave de API de WM_Registry'
  La PRIMERA vez, en la ventana de cada Monitor: opción 1 (alta). El token
  queda en el volumen wm-ws04m y las siguientes veces se autentica solo.
@@ -169,8 +170,31 @@ else { Fallo "Kafka no responde en $Kafka. ¿Está desplegado en Railway? ¿Es e
 if ($Registry -notmatch '^https://') { Fallo "Falta -Registry https://... (el dominio de wm-registry en Railway)." }
 try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 $Registry | Out-Null; Ok "WM_Registry responde en $Registry" }
 catch { Fallo "WM_Registry no responde en $Registry. ¿Está desplegado? ¿Es su dominio de Railway?" }
+# Claves del fichero claves.txt (NO está en Git: el repositorio es público).
+# Se copia a mano a la carpeta del repo (USB...). Formato, una por línea:
+#   WM_REGISTRY_API_KEY = ...      (# para comentarios)
+# Si no está, el script pregunta las claves como siempre.
+function LeerClaves {
+    $t = @{}
+    foreach ($d in @((Split-Path -Parent $PSScriptRoot), (Get-Location).Path)) {
+        $f = Join-Path $d 'claves.txt'
+        if (Test-Path $f) {
+            foreach ($l in (Get-Content $f -Encoding UTF8)) {
+                if ($l -match '^\s*([A-Z_]+)\s*=\s*(\S+)\s*$') { $t[$Matches[1]] = $Matches[2] }
+            }
+            Ok "Claves leídas de $f"
+            break
+        }
+    }
+    return $t
+}
+
 # La clave de API no va escrita en la orden de docker: '-e WM_REGISTRY_API_KEY'
 # copia la variable de esta ventana (las ventanas que se abren la heredan).
+$Claves = LeerClaves
+if (-not $env:WM_REGISTRY_API_KEY -and $Claves['WM_REGISTRY_API_KEY']) {
+    $env:WM_REGISTRY_API_KEY = $Claves['WM_REGISTRY_API_KEY']
+}
 if (-not $env:WM_REGISTRY_API_KEY) {
     $env:WM_REGISTRY_API_KEY = Read-Host 'Clave de API de WM_Registry (WM_REGISTRY_API_KEY)'
     if (-not $env:WM_REGISTRY_API_KEY) { Fallo 'Sin la clave de API los Monitores no pueden darse de alta.' }

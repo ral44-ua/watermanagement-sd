@@ -17,3 +17,4 @@ peticiones_generadas
 *.key
 *.pem
 wm_w_datos
+claves.txt

@@ -17,7 +17,8 @@
    powershell -ExecutionPolicy Bypass -File scripts\pc_wm_w.ps1 -Api https://otra-direccion
    powershell -ExecutionPolicy Bypass -File scripts\pc_wm_w.ps1 -Parar
 
- Claves (la primera vez el script las pregunta y las guarda en wm_w_datos\):
+ Claves: de claves.txt (en la carpeta del repo, fuera de Git) si está; si
+ no, la primera vez el script las pregunta y las guarda en wm_w_datos\:
    wm_w_datos\openweather.key   API key de OpenWeather (openweathermap.org)
    wm_w_datos\wm_api.key        WM_API_KEY de API_Central (la de Railway)
 
@@ -117,9 +118,31 @@ if (-not (Test-Path $Ciudades)) {
     Guardar $Ciudades "# Ciudad de cada estación de riego (se aplica sin reiniciar)`nWS-01 = Alicante,ES`nWS-02 = Alicante,ES`n"
     Ok "Creado $Ciudades (WS-01 y WS-02 en Alicante)"
 }
-$ClaveOw = Clave (Join-Path $Datos 'openweather.key') 'API key de OpenWeather'
-$ClaveApi = Clave (Join-Path $Datos 'wm_api.key') 'WM_API_KEY de API_Central'
-Ok 'Claves leídas (guardadas en wm_w_datos\, fuera del repositorio)'
+# Claves del fichero claves.txt (NO está en Git: el repositorio es público).
+# Se copia a mano a la carpeta del repo (USB...). Formato, una por línea:
+#   WM_REGISTRY_API_KEY = ...      (# para comentarios)
+# Si no está, el script pregunta las claves como siempre.
+function LeerClaves {
+    $t = @{}
+    foreach ($d in @((Split-Path -Parent $PSScriptRoot), (Get-Location).Path)) {
+        $f = Join-Path $d 'claves.txt'
+        if (Test-Path $f) {
+            foreach ($l in (Get-Content $f -Encoding UTF8)) {
+                if ($l -match '^\s*([A-Z_]+)\s*=\s*(\S+)\s*$') { $t[$Matches[1]] = $Matches[2] }
+            }
+            Ok "Claves leídas de $f"
+            break
+        }
+    }
+    return $t
+}
+
+$Claves = LeerClaves
+$ClaveOw = if ($Claves['OPENWEATHER_API_KEY']) { $Claves['OPENWEATHER_API_KEY'] }
+           else { Clave (Join-Path $Datos 'openweather.key') 'API key de OpenWeather' }
+$ClaveApi = if ($Claves['WM_API_KEY']) { $Claves['WM_API_KEY'] }
+            else { Clave (Join-Path $Datos 'wm_api.key') 'WM_API_KEY de API_Central' }
+Ok 'Claves listas (de claves.txt o de wm_w_datos\, nunca del repositorio)'
 
 # --------------------------------- Imagen ------------------------------------
 Info 'Construyendo la imagen (la primera vez tarda un poco)'

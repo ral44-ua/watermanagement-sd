@@ -345,6 +345,16 @@ Para ver un valor (por ejemplo `WM_REGISTRY_API_KEY`, que piden los Monitores,
 o `WM_API_KEY`, que pide WM_W): servicio → *Variables* → el ojo de la
 variable.
 
+**En los PCs del aula** no hace falta escribirlas: se copia a la carpeta del
+repositorio un fichero `claves.txt` (está en `.gitignore`, nunca se sube) con
+una clave por línea, y `pc_estaciones.ps1` y `pc_wm_w.ps1` lo leen solos:
+
+```
+WM_REGISTRY_API_KEY = ...
+WM_API_KEY = ...
+OPENWEATHER_API_KEY = ...
+```
+
 ## 3. Laboratorio: conectar las estaciones y los operarios
 
 Con las dos direcciones de Railway (ejemplo):
