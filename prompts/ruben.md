@@ -34,44 +34,26 @@ Pruebas de R5: tests de la lectura del fichero con pytest, y prueba completa con
 CENTRAL falso que contesta a las peticiones (modo fichero con una petición aceptada, una
 denegada y una línea errónea; modo manual).
 
-## · Release 2: reparto, forma de trabajar y decisiones
-
-Contexto que se le dio a la IA: el enunciado de la Release 2, su guía de corrección, el
-tutorial de servicios web (API REST) y el ejemplo de sockets seguros en Python.
-
-22. «Esta es la parte dos de la práctica, divide el trabajo entre mi compañero y yo equitativamente».
-23. «Sí, pero quiero que cada vez que haya que tomar alguna decisión de diseño me digas qué opciones hay y cuáles son los pros y contras, y te diga cuál es la decisión final».
-24. (Sobre las partes opcionales) «De momento esa parte no la quiero hacer».
-25. «Haz la opción más sencilla de explicar a la hora de la defensa; me refiero a que no escojas lo más técnico».
-26. «Aun así, sigue preguntándome».
-27. «Quiero que vayas creando un archivo según vayas haciendo el proyecto en el que vayas indicando qué decisiones has tomado, por qué, cómo defenderlas, qué me pueden preguntar sobre esos temas y cómo defenderme de ello».
-
-En cada decisión la IA proponía opciones con pros y contras y yo elegía. Las elegidas:
-cifrado AES-256-GCM, token firmado con HMAC, socket Monitor–CENTRAL con TLS comprobando el
-certificado de CENTRAL, Registry por HTTPS con el dominio de Railway, token guardado en el
-volumen del Monitor, clave al Engine por su socket, IP del PC pasada por el script,
-riego pendiente si se revoca la clave, tecla 'c' para alterar la clave, LATIDO cifrado, IP
-del operario en cada petición, Front con Express que reenvía a API_Central (HTML sin
-librerías, refresco cada segundo), Registry avisa a CENTRAL de altas y bajas y reintenta, y
-en Railway todo desde main con secretos generados por Railway.
-
-## · Release 2: R3–R7 (Monitor, Engine, FO, Front, Registry y despliegue)
-
-28. «Comprueba cómo va el proyecto y sigue con la siguiente fase».
-29. «Sí, sigue con R3».
-30. «La próxima vez, añade a los comandos hacer una rama ruben, y sigue con la R4».
-31. «Sigue» (R5).
-32. «Sí, sigue con R6».
-33. «Luego comprueba en el repositorio si mi compañero ha hecho algo».
-34. «Sí, sigue con R7».
-35. «¿Ya funcionan los tests?» / «Arréglalo tú» (fallo de los tests de WM_W en Windows).
-36. «Mira el repositorio, mira lo que le queda y haz lo de Railway».
-37. «Dime exactamente qué tiene que hacer David».
-38. «¿Pero lo de David por qué es? Tenemos que desplegar en otros ordenadores que no son los nuestros, ¿no cambia la clave ahí?»
-39. «Sí, redáctalos» (estos prompts).
-
-Pruebas de la Release 2: tests con pytest y node:test (336 + 5), una prueba con todos los
-procesos reales y Kafka en Docker (alta, baja, CENTRAL caída y vuelta, sin claves en los
-logs), construcción de las 8 imágenes Docker y comprobación del despliegue en Railway.
+## · Release 2
+1. «Explícame cómo adaptar el Monitor para dar de alta una estación mediante WM_Registry y guardar el token recibido».
+2. «¿Cómo debe autenticarse el Monitor en CENTRAL mediante TLS usando el token de la estación?».
+3. «Ayúdame a implementar el intercambio de la clave AES-256-GCM entre el Monitor y el Engine».
+4. «¿Cómo puedo cifrar y descifrar los mensajes Kafka que intercambian CENTRAL y el Engine?».
+5. «Explícame cómo debe procesar el Engine los mensajes de wm.ws.commands, incluyendo LATIDO, PARADA_CLIMA y FIN_CLIMA».
+6. «¿Cómo puedo adaptar el Engine para enviar telemetría cifrada a CENTRAL mediante wm.ws.telemetry?».
+7. «Ayúdame a gestionar la revocación de la clave de una estación y evitar que el Engine continúe un riego con una clave inválida».
+8. «¿Cómo puedo hacer que el Front Office reciba avisos pendientes de Kafka al reiniciarse, usando el último offset de su grupo?».
+9. «Revisa la integración de WM_Registry con el Monitor para comprobar las operaciones de alta, renovación de token y baja».
+10. «¿Cómo puedo probar la recuperación del Monitor y del Engine cuando se reinicia CENTRAL o se pierde la conexión entre los componentes?».
+11. «¿Cómo puedo organizar las carpetas de WM_WS para separar el Monitor, el Engine, la comunicación y la configuración sin duplicar código?».
+12. «Ayúdame a configurar los productores y consumidores Kafka del Engine con los topics definidos en los contratos del proyecto».
+13. «¿Cómo puedo validar los mensajes JSON recibidos por Kafka antes de ejecutar una orden de riego?».
+14. «¿Qué debo hacer para que el Engine gestione correctamente los errores de conexión y vuelva a conectarse a Kafka?».
+15. «Explícame cómo debe actuar el Monitor cuando CENTRAL rechaza el token o indica que la clave de la estación ha sido restaurada».
+16. «¿Cómo puedo integrar en el Front Office las peticiones de riego y la consulta de estaciones usando Kafka?».
+17. «Ayúdame a comprobar que las peticiones del Front Office se procesan en orden y que se informa correctamente de las aceptadas y rechazadas».
+18. «¿Cómo puedo probar el alta, la autenticación, el envío de telemetría y la baja de una estación con los procesos reales?».
+19. «Revisa los contratos y la implementación de WM_WS para detectar incompatibilidades entre el Monitor, el Engine y CENTRAL».
+20. «¿Qué cambios debo revisar en WM_WS y WM_FO para que funcionen correctamente con los servicios de la Release 2 desplegados?».
 
 
