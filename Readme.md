@@ -1,114 +1,163 @@
-# WaterManagement · SD 26/27 (Release 1)
+# WaterManagement · SD 26/27 (Release 2: API REST y seguridad)
 
-Simulación de una red de riego de parques: una central (**WM_Central**) que
+Simulación de una red de riego de parques. Una central (**WM_Central**)
 registra, vigila y controla estaciones de riego (**WM_WS**, formadas por un
-Monitor y un Engine), y una aplicación para los operarios (**WM_FO**).
+Monitor y un Engine), y los operarios (**WM_FO**) piden riegos. La Release 2
+añade:
 
-- Lenguaje: Python 3.9+ · Kafka con `confluent-kafka` · BD SQLite.
-- Sockets TCP con tramas `<STX>DATA<ETX><LRC>` para autenticación y salud.
-- Kafka para todo lo asíncrono (peticiones, órdenes, telemetría, avisos).
-- Despliegue: CENTRAL, su BD y Kafka en **Railway**; WM_WS y WM_FO en los
-  PCs del laboratorio, todo con **Docker**.
+- **WM_Registry:** API REST por HTTPS para dar de alta y de baja estaciones.
+  Devuelve un token caducable.
+- **Seguridad:** la estación se autentica en CENTRAL con ese token por un
+  socket TLS y recibe una clave AES-256-GCM propia. Todo lo que va entre
+  CENTRAL y la estación va cifrado con ella. CENTRAL puede restaurar
+  (revocar) claves y guarda un registro de auditoría.
+- **API_Central:** API REST pública con el estado de estaciones, operarios
+  y riegos. WM_W la usa para mandar el clima y las alertas.
+- **WM_W:** consulta OpenWeather cada 4 s y para las estaciones con helada
+  o lluvia.
+- **Front:** página web de monitorización (Node.js) que se puede abrir en
+  varios navegadores a la vez.
 
-Autores: ver `Nombres.txt`.
+Python 3.9+ (Docker: 3.12), Kafka con `confluent-kafka`, SQLite, Flask y
+Node.js. Autores: ver `Nombres.txt`. Prompts de IA usados: carpeta `prompts/`.
+
+## Dónde corre cada parte
+
+```
+Railway (cloud)   WM_Central + SQLite · Kafka · WM_Registry · API_Central · Front
+PC 1 (aula)       WM_FO (varios operarios) · WM_W
+PC 2 (aula)       WM_WS: Monitor (WM_WS_M) + Engine (WM_WS_E), varias estaciones
+
+Monitor  --TLS + AES (sockets)--> WM_Central     Monitor --HTTPS--> WM_Registry
+Engine   --Kafka + AES----------> WM_Central     WM_FO   --Kafka (sin cifrar)--> WM_Central
+WM_W     --HTTPS--> API_Central --red interna--> WM_Central
+Navegador --HTTPS--> Front --red interna--> API_Central
+WM_Registry --red interna (avisos de alta y baja)--> WM_Central
+```
 
 ## Estructura
 
 ```
-WM_Central/      CENTRAL: WM_Central.py, sockets, Kafka, BD, panel web, Dockerfile
+WM_Central/      CENTRAL: sockets TLS, Kafka, BD, estados, claves, auditoría, panel web
 WM_WS/WS_M/      Monitor de una WS (WM_WS_M.py) + Dockerfile
 WM_WS/WS_E/      Engine de una WS (WM_WS_E.py) + Dockerfile
 WM_FO/           Aplicación del operario (WM_FO.py, peticiones.txt) + Dockerfile
-WM_Registry/     Release 2: alta y baja de las WS (API REST, HTTPS) + Dockerfile
-WM_Front/        Release 2: página de monitorización (Node.js + Express) + Dockerfile
-API_Central/     R2: API REST pública (Front, Postman, WM_W) + Dockerfile
-WM_W/            R2: oficina meteorológica (OpenWeather cada 4 s) + Dockerfile
-certs/           R2: certificado público de CENTRAL (TLS con los Monitores)
-common/          Código compartido: protocolo de tramas, mensajes Kafka, utilidades
+WM_Registry/     Alta y baja de las WS (API REST, HTTPS) + Dockerfile
+API_Central/     API REST pública (Front, Postman, WM_W) + Dockerfile
+WM_W/            Oficina meteorológica (OpenWeather cada 4 s) + Dockerfile
+WM_Front/        Página de monitorización (Node.js + Express) + Dockerfile y tests
+common/          Código compartido: tramas, mensajes Kafka, cifrado AES, tokens
+certs/           Certificado PÚBLICO de CENTRAL (la clave privada nunca se sube)
+scripts/         Scripts de los PCs del aula y utilidades de prueba
 tests/           Tests (pytest), sin necesidad de Kafka
-docs/            Enunciado, contrato entre módulos y guía de Railway
+docs/            Guía de despliegue en Railway
 prompts/         Prompts de IA usados (obligatorio)
-scripts/         Utilidades de prueba (crear topics, probar Kafka...)
 ```
 
-Todos los módulos se ejecutan **desde la raíz** del repositorio
+Todos los módulos de Python se ejecutan **desde la raíz** del repositorio
 (`python -m carpeta.Modulo ...`) para que funcione `from common import ...`.
 Las imágenes de Docker se construyen también desde la raíz.
 
 ## 1. Parte cloud (Railway)
 
-CENTRAL (con su BD SQLite en un volumen) y Kafka se despliegan en Railway.
-Paso a paso en [`docs/railway.md`](docs/railway.md). Al acabar tendréis:
+Cinco servicios en el proyecto de Railway, todos desde la rama `main` salvo
+Kafka, que es una imagen. Cada `push` a `main` redespliega los servicios
+cuyos ficheros cambian (CI/CD VS Code → GitHub → Railway). Paso a paso, con
+todas las variables, en [`docs/railway.md`](docs/railway.md).
 
-| | Ejemplo | Lo usan |
+| Servicio | Dirección | Lo usan |
 |---|---|---|
-| Kafka (TCP proxy) | `shuttle.proxy.rlwy.net:15140` | Engines y FO |
-| CENTRAL sockets (TCP proxy) | `maglev.proxy.rlwy.net:41234` | Monitores |
-| Panel web de CENTRAL | `https://algo.up.railway.app` | profesor / vosotros |
+| Front | https://wm-front-production-2c1b1499.up.railway.app | Navegador |
+| API_Central | https://wm-api-production-67844574.up.railway.app | Front, WM_W, Postman |
+| WM_Registry | https://wm-registry-production-839f7a6a.up.railway.app | Monitores, Postman |
+| Panel de CENTRAL | https://watermanagement-sd-production-447e.up.railway.app | Profesor (pide contraseña) |
+| CENTRAL (sockets, TCP proxy) | `yamanote.proxy.rlwy.net:24727` | Monitores |
+| Kafka (TCP proxy) | `thomas.proxy.rlwy.net:37949` | Engines y operarios |
 
-Cada `push` a `main` redespliega CENTRAL (CI/CD VS Code → GitHub → Railway).
+**Secretos:** solo en las variables de Railway. Los genera Railway
+(`${{secret(N)}}`) y los demás servicios los referencian, así que siempre
+coinciden. Ninguno está en el repositorio, que es público.
+
+**Red:** eduroam bloquea los puertos de los TCP proxy (Kafka y sockets de
+CENTRAL). En el aula hay que conectarse por cable o con los datos del móvil.
+Para comprobarlo (tiene que salir `True`):
+
+```powershell
+(Test-NetConnection thomas.proxy.rlwy.net -Port 37949).TcpTestSucceeded
+```
 
 ## 2. Laboratorio con Docker
 
-En cada PC, una vez, desde la raíz del repo:
+En los dos PCs: Docker Desktop abierto, el repositorio (clonado o el ZIP de
+GitHub) y el fichero **`claves.txt`** en la carpeta del repositorio. Ese
+fichero no está en Git (lo llevamos en un USB) y tiene una clave por línea:
 
-```bash
-docker build -f WM_WS/WS_M/Dockerfile -t wm-ws-m .
-docker build -f WM_WS/WS_E/Dockerfile -t wm-ws-e .
-docker build -f WM_FO/Dockerfile     -t wm-fo .
-docker network create wm          # red para que el Engine encuentre a su Monitor
+```
+WM_REGISTRY_API_KEY = ...
+WM_API_KEY = ...
+OPENWEATHER_API_KEY = ...
 ```
 
-Sustituid `CENTRAL`, `KAFKA` y `REGISTRY` por las direcciones de Railway e
-`IP_DEL_PC` por la IP de este PC (`ipconfig`). La clave de WM_Registry va en una
-variable, no en la orden: en Git Bash `export WM_REGISTRY_API_KEY=...`.
+Los scripts lo leen solos; si no está, preguntan las claves. Construyen las
+imágenes y abren una ventana por programa. Las direcciones de Railway ya
+vienen puestas (se cambian con `-Central`, `-Kafka`, `-Registry` y `-Api`).
 
-**PC 1 · estaciones** (cada una en su terminal; primero el Monitor, después su Engine).
-La primera vez, en el menú del Monitor: `1` (alta en WM_Registry); después se
-autentica solo, también al relanzarlo (el token queda en su volumen).
-
-```bash
-docker run -it --rm --name ws04-m --network wm -v wm-ws04m:/datos -e WM_REGISTRY_API_KEY wm-ws-m 9100 CENTRAL WS-04 --ubicacion "River Park" --registry https://REGISTRY --ip IP_DEL_PC
-docker run -it --rm --name ws04-e --network wm -v wm-ws04:/datos wm-ws-e KAFKA ws04-m:9100
-
-docker run -it --rm --name ws11-m --network wm -v wm-ws11m:/datos -e WM_REGISTRY_API_KEY wm-ws-m 9100 CENTRAL WS-11 --ubicacion "Riverside Gardens" --registry https://REGISTRY --ip IP_DEL_PC
-docker run -it --rm --name ws11-e --network wm -v wm-ws11:/datos wm-ws-e KAFKA ws11-m:9100
-```
-
-**PC 2 · operarios:**
-
-```bash
-docker run -it --rm wm-fo KAFKA FO-12 --ip IP_DEL_PC
-docker run -it --rm wm-fo KAFKA FO-07 --fichero WM_FO/peticiones.txt --ip IP_DEL_PC
-```
-
-Se pueden lanzar tantas WS y FO como se quiera: cada WS con su ID, su
-nombre de contenedor y su volumen; cada FO con su ID (`FO-<número>`; un ID
-nuevo se da de alta solo en su primera petición).
-
-### Scripts que lo lanzan todo (Windows)
-
-En lugar de escribir los `docker run` a mano, dos scripts de PowerShell
-construyen las imágenes y abren una ventana por programa. El número de
-estaciones y de operarios se elige de 1 a 10:
+### PC 2 · estaciones (primero)
 
 ```powershell
-# PC 1 · 5 estaciones (WS-01 a WS-05), cada una con su Monitor y su Engine
-powershell -ExecutionPolicy Bypass -File scripts\pc_estaciones.ps1 -Numero 5
-
-# PC 2 · 3 operarios (FO-01 a FO-03) que piden riegos a esas 5 estaciones
-powershell -ExecutionPolicy Bypass -File scripts\pc_operarios.ps1 -Numero 3 -Estaciones 5
+powershell -ExecutionPolicy Bypass -File scripts\pc_estaciones.ps1 -Numero 2
 ```
 
-`pc_operarios.ps1` **genera un fichero de peticiones para cada operario** en
-`peticiones_generadas\` (una línea por estación, `WS-01#10`) y se lo pasa con
-`--fichero`. Cada operario empieza por una estación distinta. Con el operario
-ya en marcha, la opción `3` de su menú lanza otro fichero sin reiniciarlo: uno
-del repo (`WM_FO/peticiones.txt`) o cualquiera que se deje en esa carpeta
-(dentro del operario se llama `peticiones/NOMBRE.txt`). Opciones:
-`-Segundos 15` (duración de cada riego), `-Vueltas 2`, `-Manual` (sin fichero),
-`-Kafka` / `-Central host:puerto`, `-Simular` (enseña lo que haría sin arrancar
-nada) y `-Parar` (para y borra los contenedores).
+Abre el Monitor y el Engine de WS-01 y WS-02. La primera vez, en el menú de
+cada Monitor: `1` (alta en WM_Registry). Después se autentica solo, también
+al relanzarlo: el token queda en su volumen.
+
+- Más estaciones: `-Numero 5` (de 1 a 10), o una concreta sin tocar las
+  demás: `-Estaciones 'WS-03|Central Park'`.
+- Parar y borrar las de este PC: `-Parar`. Ver qué haría sin arrancar nada:
+  `-Simular`.
+
+### PC 1 · operarios y WM_W
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\pc_operarios.ps1 -Numero 2 -Estaciones 2
+powershell -ExecutionPolicy Bypass -File scripts\pc_wm_w.ps1
+```
+
+- `pc_operarios.ps1` genera un fichero de peticiones para cada operario
+  (`peticiones_generadas\peticiones_FO-01.txt`, una línea por estación,
+  `WS-01#10`) y se lo pasa con `--fichero`. Con el operario en marcha, la
+  opción `3` de su menú lanza otro (`peticiones/peticiones_FO-01.txt`, o
+  cualquiera que se deje en esa carpeta). Opciones: `-Segundos 15`,
+  `-Vueltas 2`, `-Manual` (sin fichero), `-Kafka host:puerto`, `-Simular`
+  y `-Parar`.
+- `pc_wm_w.ps1` crea `wm_w_datos\ciudades.txt` (`WS-01 = Alicante,ES`, una
+  WS por línea). Se cambia en caliente desde el menú de WM_W o editando el
+  fichero: no hay que reiniciar nada. `-Parar` lo detiene.
+
+### Sin scripts (docker run a mano)
+
+Desde la raíz del repositorio. `CENTRAL`, `KAFKA`, `REGISTRY` y `API` son
+las direcciones de la tabla de arriba e `IP_DEL_PC` la de este PC
+(`ipconfig`). Las claves van en variables, no en la orden:
+`$env:WM_REGISTRY_API_KEY = '...'`.
+
+```powershell
+docker build -f WM_WS/WS_M/Dockerfile -t wm-ws-m .
+docker build -f WM_WS/WS_E/Dockerfile -t wm-ws-e .
+docker build -f WM_FO/Dockerfile -t wm-fo .
+docker build -f WM_W/Dockerfile -t wm-w .
+docker network create wm
+
+# PC 2: cada estación, primero el Monitor y después su Engine
+docker run -it --rm --name ws01-m --network wm -v wm-ws01m:/datos -e WM_REGISTRY_API_KEY wm-ws-m 9100 CENTRAL WS-01 --ubicacion "River Park" --registry REGISTRY --ip IP_DEL_PC
+docker run -it --rm --name ws01-e --network wm -v wm-ws01:/datos wm-ws-e KAFKA ws01-m:9100
+
+# PC 1: operarios (un FO-<número> nuevo se da de alta solo) y WM_W
+docker run -it --rm wm-fo KAFKA FO-12 --ip IP_DEL_PC
+docker run -it --rm wm-fo KAFKA FO-07 --fichero WM_FO/peticiones.txt --ip IP_DEL_PC
+docker run -it --rm --name wmw -v ${PWD}\wm_w_datos:/datos -e OPENWEATHER_API_KEY -e WM_API_KEY wm-w API
+```
 
 ### Sin Docker (para desarrollo)
 
@@ -117,14 +166,16 @@ python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\act
 pip install -r requirements.txt
 
 docker compose up -d                                  # Kafka local
-python -m WM_Central.WM_Central 9000 127.0.0.1:9092   # panel web en http://127.0.0.1:8080
-python -m WM_Registry.WM_Registry --puerto 8443        # con WM_REGISTRY_API_KEY y WM_TOKEN_SECRET;
-                                                      # con WM_CENTRAL_URL=http://127.0.0.1:8080 y
-                                                      # WM_INTERNO_CLAVE avisa a CENTRAL de altas y bajas
+python -m WM_Central.WM_Central 9000 127.0.0.1:9092   # panel en http://127.0.0.1:8080; necesita
+                                                      # WM_TOKEN_SECRET, WM_CLAVE_MAESTRA, WM_INTERNO_CLAVE
+                                                      # y la clave privada TLS (--key o WM_CENTRAL_KEY_PEM)
+python -m WM_Registry.WM_Registry --puerto 8443        # con WM_REGISTRY_API_KEY y WM_TOKEN_SECRET; con
+                                                      # WM_CENTRAL_URL y WM_INTERNO_CLAVE avisa a CENTRAL
 python -m API_Central.API_Central --puerto 5000         # con WM_INTERNO_CLAVE y WM_API_KEY
 python -m WM_WS.WS_M.WM_WS_M 9100 127.0.0.1:9000 WS-04 --ubicacion "River Park" --registry http://127.0.0.1:8443
 python -m WM_WS.WS_E.WM_WS_E 127.0.0.1:9092 127.0.0.1:9100
 python -m WM_FO.WM_FO 127.0.0.1:9092 FO-12
+python -m WM_W.WM_W http://127.0.0.1:5000              # con OPENWEATHER_API_KEY y WM_API_KEY
 
 cd WM_Front && npm install                            # Front (Node.js 20 o más)
 API_CENTRAL_URL=http://127.0.0.1:5000 npm start       # en http://127.0.0.1:3000
@@ -138,78 +189,116 @@ que el `GET /estado` de API_Central).
 
 | Módulo | Qué se ve / qué se puede hacer |
 |---|---|
-| CENTRAL (panel web y consola) | ID, ubicación, estado con color, caudal, volumen, **agua total suministrada** y operario de cada WS. Botones: iniciar riego, bloquear y activar, en una WS o en todas. |
-| Monitor | Autenticación, Engine conectado, OK o FUGA, errores de conexión con CENTRAL. |
-| Engine | Menú: `k` avería on/off · `p` parar riego · `r` pedir riego · `q` salir. Telemetría de cada segundo. |
-| FO | Menú: `1` ver estaciones · `2` pedir riego (`WS-04#30`) · `3` lanzar un fichero de peticiones. Con `--fichero`, lanza las peticiones del fichero una a una al arrancar. |
+| Panel de CENTRAL | Cada WS con su estado en color, caudal, volumen, agua total, operario, token, clima y motivo. Botones: iniciar riego, bloquear, activar y **restaurar claves**, en una WS o en todas. Errores y últimos eventos. |
+| Front | Estaciones (estado, motivo, registro, autenticación, token, clima, alerta, caudal, volumen, agua total, operario), alertas climáticas, riegos en curso, operarios, errores, eventos y qué servicios responden (API_Central, WM_Central, WM_W, OpenWeather). Se actualiza cada segundo. |
+| Monitor | Menú: `1` alta en WM_Registry · `2` renovar token · `3` autenticarse en CENTRAL · `4` baja · `5` estado · `q` salir. |
+| Engine | Menú: `k` avería on/off · `c` alterar/restaurar la clave de cifrado · `p` parar riego · `r` pedir riego · `q` salir. Telemetría de cada segundo. |
+| Operario | Menú: `1` ver estaciones · `2` pedir riego (`WS-04#30`) · `3` lanzar un fichero de peticiones. Con `--fichero`: envía una, espera a que termine, espera 4 s y envía la siguiente. |
+| WM_W | Menú: `1` ver ciudades y clima · `2` añadir o cambiar la ciudad de una WS · `3` quitar una WS · `q` salir. |
 
 Estados de una WS: Disponible (verde), Regando (verde parpadeante), Fuga
-(rojo), Fuera de Servicio (naranja), Desconectada (gris).
+(rojo), Fuera de Servicio (naranja; el motivo dice si es bloqueo, alerta
+climática o claves restauradas), Desconectada (gris).
 
-## 4. Resiliencia
+### APIs REST
+
+**WM_Registry** (todas las de `/ws` con `Authorization: Bearer <WM_REGISTRY_API_KEY>`;
+sin ella, 401). En Postman: *Authorization → Bearer Token* y *Body → raw → JSON*.
+
+| Método y ruta | Qué hace |
+|---|---|
+| `GET /` | ¿Está vivo? y avisos pendientes para CENTRAL (sin clave) |
+| `GET /ws` · `GET /ws/WS-04` | Estaciones registradas · una estación |
+| `PUT /ws/WS-04` con `{"ubicacion": "River Park"}` | Alta: devuelve el token (201; 409 si ya existe) |
+| `PUT /ws/WS-04/token` | Token nuevo |
+| `DELETE /ws/WS-04` | Baja |
+
+**API_Central** (lectura pública; escritura solo WM_W con
+`Authorization: Bearer <WM_API_KEY>`). Si CENTRAL no responde, contesta 503.
+
+| Método y ruta | Qué hace |
+|---|---|
+| `GET /estado` | Todo junto (lo que pinta el Front) |
+| `GET /ws` · `/ws/WS-04` · `/operarios` · `/riegos` | Estaciones, operarios, riegos en curso y terminados |
+| `GET /auditoria?limite=50` | Últimos eventos de auditoría |
+| `PUT /clima/WS-04` | Clima de una WS (con `alerta` true/false) |
+| `DELETE /clima/WS-04/alerta` | Fin de la alerta |
+| `DELETE /clima/WS-04` | WM_W deja de vigilar esa WS: CENTRAL olvida su clima |
+| `PUT /clima/openweather` | Si OpenWeather responde o por qué no |
+
+## 4. Seguridad
+
+| Qué | Cómo |
+|---|---|
+| Monitor ↔ WM_Registry | HTTPS con el certificado del dominio de Railway; clave de API en la cabecera |
+| Credenciales | Token `datos.firma` (HMAC-SHA256 con `WM_TOKEN_SECRET`), caduca en 1 h. CENTRAL lo comprueba sin preguntar a Registry |
+| Monitor ↔ CENTRAL | Socket TLS; el Monitor solo acepta `certs/central.crt`. Tras el `AUTH`, CENTRAL devuelve la clave de la WS |
+| Cifrado | AES-256-GCM con una clave distinta por WS (`common/cifrado.py`): tramas del socket y todo Kafka entre CENTRAL y el Engine. Una clave distinta en un extremo da «mensajes no comprensibles» en el Engine, el Monitor, CENTRAL y el Front |
+| Restaurar claves | Botón del panel: la WS queda Fuera de Servicio hasta que su Monitor se autentica con la opción `3` |
+| Auditoría | Fecha, quién, IP (de la WS y del FO), acción y parámetros. Tabla `auditoria` de CENTRAL y `/data/auditoria.jsonl`; se consulta en `GET /auditoria` |
+| Claves | Ninguna en el código: variables de Railway y `claves.txt` (en `.gitignore`) |
+
+No se han hecho las partes opcionales (certificado de la WS, autenticación
+por API REST entre WS y CENTRAL, seguridad propia de Kafka).
+
+## 5. Resiliencia
 
 | Qué se cae | Qué pasa |
 |---|---|
-| **Monitor** | CENTRAL marca la WS como Desconectada (socket cerrado o 5 s sin ALIVE) y corta el riego. El Engine muestra **AVERIADA**, corta su riego y rechaza riegos (también los manuales) hasta que el Monitor vuelve. |
-| **Engine** | El Monitor avisa de FUGA y CENTRAL cierra el riego con la última telemetría y avisa al operario. El Engine guarda el riego en curso en disco (`riego_WS-04.json`, en el volumen `/datos`); al volver a lanzarlo, **envía el estado final** y CENTRAL corrige los totales. |
-| **FO** | El riego sigue. Al relanzar el FO **con el mismo ID**, recibe los avisos que se perdió (el RESUMEN), marcados como `[PENDIENTE]`. Tarda unos 10 s en reengancharse a Kafka si se cerró de golpe (ver abajo). |
-| **CENTRAL** | Las WS terminan su riego. El Monitor muestra que no puede conectar y reintenta cada 3 s. El FO y el Engine muestran **"Imposible conectar con WM_Central"** (en 15 s no llega el estado de la red al FO, ni el LATIDO al Engine) y no envían peticiones. Al volver, CENTRAL recupera el riego que siguiera en marcha (lo "adopta" con la telemetría) o lo guarda si terminó mientras estaba caída, y manda el RESUMEN: **no se pierde ningún riego**. |
+| **CENTRAL** | Las WS terminan su riego. El Monitor, el Engine y el FO muestran **«Imposible conectar con WM_Central»** y no envían peticiones; el Front, «WM_Central no responde». Al volver, CENTRAL recupera estaciones y claves de su BD, los Monitores se autentican solos con su token y no se pierde ningún riego. |
+| **Engine** | El Monitor avisa de FUGA y CENTRAL cierra el riego. El Engine guarda el riego en curso en su volumen; al relanzarlo, envía el final y CENTRAL corrige los totales. |
+| **Monitor** | CENTRAL marca la WS Desconectada (5 s sin ALIVE) y corta el riego. Al relanzarlo se autentica solo con el token guardado. |
+| **FO** | El riego sigue. Al relanzarlo con el mismo ID recibe los avisos perdidos, marcados como `[PENDIENTE]`. |
+| **WM_Registry** | El Monitor muestra «WM_Registry no responde» al pedir alta, baja o token. Las WS ya registradas siguen entrando. Las altas y bajas que no llegan a CENTRAL se reintentan cada 5 s (`avisos_pendientes` en `GET /`). |
+| **API_Central / Front / WM_W** | Los riegos siguen. El Front avisa («API_Central no responde», WM_W en rojo) y se recupera solo; WM_W reenvía el clima cada 4 s. |
+| **OpenWeather** | WM_W y el Front lo muestran en rojo con el motivo; las alertas se quedan como estaban. |
 
-**Relanzar tras un cierre brusco** (cerrar la ventana, `docker kill`): el
-programa no se despide de Kafka, y Kafka espera `session.timeout.ms` antes de
-dar por muerto a su consumidor viejo; hasta entonces el nuevo no recibe
-mensajes. Todos los consumidores usan **10 s** (Kafka trae 45 s por defecto):
-con 45 s el FO relanzado se rendía ("Kafka no responde") y el Engine tardaba
-45 s en volver a recibir órdenes.
+**Relanzar tras un cierre brusco:** para simular una caída, `docker kill
+<nombre>` (por ejemplo `ws02-e`) o Ctrl+C en su ventana. Cerrar la ventana
+de `docker run -it` puede dejar el contenedor funcionando por detrás
+(`docker ps`). Los consumidores de Kafka usan `session.timeout.ms` de 10 s
+para reengancharse rápido.
 
-**Con Docker**, cerrar la ventana de `docker run -it` cierra el cliente de
-Docker, pero el contenedor puede seguir funcionando por detrás (compruébese con
-`docker ps`). Para simular una caída de forma segura: Ctrl+C en su ventana o
-`docker kill <nombre>` desde otra.
+## 6. Cambios respecto al contrato entre módulos
 
-## 5. Cambios respecto al contrato entre módulos
-
-Añadidos durante la revisión con la guía de corrección (todos compatibles con
-los mensajes anteriores):
-
-1. **Registro separado de la autenticación** (sockets Monitor → CENTRAL):
-   - `AUTH` de una WS que no está en la BD → `KO#AUTH#WS no registrada`.
-   - Nueva trama `REGISTER#WS-04#River Park` → `OK#REGISTER` o
-     `KO#REGISTER#motivo` (ya registrada, ID no válido).
-   - El Monitor, al recibir "no registrada", se registra y repite el `AUTH`.
-     Con `--sin-registro` no lo hace (para enseñar la denegación).
-2. **`START`, `STARTED`, `TELEMETRIA` y `FINISHED` llevan `fo_id` y `origen`**.
-   El Engine los copia del `START`. Sirven para que una CENTRAL reiniciada sepa
-   de quién es un riego que ya no tiene en memoria (también si lo primero que
-   relee de ese riego es el `STARTED`).
-3. **`DENEGADA` en `wm.ws.commands`** (clave `ws_id`): cuando CENTRAL deniega
-   un riego pedido desde la propia WS (`origen: "WS"`), se lo dice a su Engine.
+1. **Release 2: el alta es solo por WM_Registry.** Desaparece la trama
+   `REGISTER` de la Release 1. `AUTH#WS-04#<token>#AUTO|MANUAL#<ip>` →
+   `OK#AUTH#<clave>` o `KO#AUTH#<motivo>` (`NO_REGISTRADA`, `TOKEN_INVALIDO`,
+   `TOKEN_CADUCADO`, `CLAVE_REVOCADA`). Tras el AUTH, las tramas van como
+   `C#<cifrado>`. Monitor → Engine: `CLAVE#<clave>` y `SINCLAVE`.
+2. **`START`, `STARTED`, `TELEMETRIA` y `FINISHED` llevan `fo_id` y `origen`**,
+   para que una CENTRAL reiniciada sepa de quién es un riego.
+3. **`DENEGADA` en `wm.ws.commands`**: cuando CENTRAL deniega un riego pedido
+   desde la propia WS, se lo dice a su Engine.
 4. **Release 2: el Engine ya no lee `wm.ws.status`** (va sin cifrar). Sabe que
    CENTRAL sigue viva, y su hora, por el `LATIDO` cifrado que CENTRAL le manda
-   cada 5 s por `wm.ws.commands`. El Engine también manda el suyo cada 5 s por
-   `wm.ws.telemetry`.
-5. **El FO lee `wm.fo.notifications` desde el último offset de su grupo**
-   (antes saltaba al final), para recibir los avisos atrasados.
+   cada 5 s por `wm.ws.commands`; el Engine manda el suyo por `wm.ws.telemetry`.
+5. **El FO lee `wm.fo.notifications` desde el último offset de su grupo**,
+   para recibir los avisos atrasados.
 6. **Operarios**: un `FO-<número>` desconocido se da de alta en su primera
    petición; un ID con otro formato se deniega.
 7. Motivo `DESCONEXION` en `FINISHED`: el Engine corta el riego al perder el Monitor.
 8. **Release 2: todo lo que va entre CENTRAL y el Engine va cifrado** con la
-   clave de la WS: sobre `{"v":1,"ws_id":"WS-04","datos":"<AES-256-GCM>"}`
-   (`common/cifrado.py`). Mensajes nuevos en `wm.ws.commands`: `LATIDO`,
-   `PARADA_CLIMA` y `FIN_CLIMA`. Motivo nuevo en `FINISHED`: `CLAVE_REVOCADA`.
-   Motivos nuevos en `START_REJECTED`: `SIN_CLAVE` y `ALERTA_CLIMA`.
+   clave de la WS: sobre `{"v":1,"ws_id":"WS-04","datos":"<AES-256-GCM>"}`.
+   Mensajes nuevos en `wm.ws.commands`: `LATIDO`, `PARADA_CLIMA` y `FIN_CLIMA`.
+   Motivo nuevo en `FINISHED`: `CLAVE_REVOCADA`. Motivos nuevos en
+   `START_REJECTED`: `SIN_CLAVE` y `ALERTA_CLIMA`.
 9. **Release 2: `SOLICITUD_RIEGO` lleva `ip`**, la IP del PC del operario, para
-   la auditoría de CENTRAL (`null` en las que pide la propia WS: su IP llega en
-   el `AUTH` del Monitor). El FO sigue sin cifrar, como permite el enunciado.
+   la auditoría (`null` en las que pide la propia WS). El FO sigue sin cifrar,
+   como permite el enunciado.
+10. **Release 2: API interna de CENTRAL** (`/interno/...`, con
+    `Authorization: Bearer <WM_INTERNO_CLAVE>`), por la red interna de
+    Railway: la usan API_Central (estado y clima) y WM_Registry (altas y bajas).
 
-## 6. Tests
+## 7. Tests
 
 ```bash
 pip install pytest
 python -m pytest tests
 ```
 
-No necesitan Kafka: usan un productor falso y sockets en `localhost`.
+No necesitan Kafka: usan un productor falso y sockets en `localhost`. Los
+de la Release 2 están, entre otros, en `test_cifrado.py`,
+`test_credenciales.py`, `test_registry.py`, `test_registry_avisos.py`,
+`test_r2_central.py`, `test_wm_w_api.py` e `test_integracion_r2.py`.
 Los del Front (Node.js): `cd WM_Front && npm test`.
-Los de la guía de corrección están en `test_resiliencia_central.py`,
-`test_engine.py`, `test_fo_resiliencia.py` y `test_monitor_registro.py`.
