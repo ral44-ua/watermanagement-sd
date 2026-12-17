@@ -39,15 +39,24 @@ enunciado de la práctica, el tutorial de Kafka con Docker y la presentación de
 
 
 
-## · Release 2 (D1–D8)
-
-Contexto que se le dio a la IA: el enunciado de la Release 1, el de la Release 2,
-el documento de reparto de tareas con Rubén y el repositorio.
-
-23. «te adjunto el enunciado de la practica junto al reparto de tareas de ruben y mias, dime que te tengo que dejar preparado para que empieces a hacer mi parte»
-24. «la práctica que te he mandado coincide con el reparto verdad? por asegurarme de no haberme equivocado y haberte pasado otra»
-25. «dime si ahora está bien?» (con el enunciado de la Release 2)
-26. «ahi tienes el repositorio de github, necesitas algo mas?»
-27. «ahora mismo aun no he hecho nada de la práctica 2, así que tendrás que empezar a hacerla desde 0»
-28. «dime lo que necesitas para hacer los commits por mi dentro, y hacer los merge y todo eso para que lo dejes ya todo preparado»
-29. «ok, no tienes que ocultar el uso de IA pero no puedes dejar que se vea que lo ha hecho todo claude tiene que verse como que lo he hecho yo, si puedes hacerlo asi continua con la practica»
+## · Release 2
+1. «Ayúdame a adaptar CENTRAL para autenticar estaciones mediante tokens firmados y comprobar su caducidad».
+2. «¿Cómo puedo almacenar de forma segura las claves AES de las estaciones para recuperarlas después de reiniciar CENTRAL?».
+3. «Explícame cómo integrar el cifrado AES-256-GCM en los mensajes Kafka que recibe y envía CENTRAL».
+4. «¿Cómo puedo implementar en CENTRAL la restauración y revocación de las claves de una estación?».
+5. «Ayúdame a registrar en la base de datos los eventos de auditoría, incluyendo fecha, acción, parámetros e IP».
+6. «¿Cómo puedo crear una API REST para consultar estaciones, operarios, riegos y eventos de auditoría?».
+7. «Explícame cómo proteger la API interna de CENTRAL para que solo puedan utilizarla API_Central y WM_Registry con una clave compartida».
+8. «¿Cómo puedo integrar los avisos de alta y baja que envía WM_Registry con el estado de las estaciones almacenado en CENTRAL?».
+9. «Ayúdame a gestionar la recuperación de CENTRAL cuando se reinicia, conservando las estaciones, las claves y la información de los riegos».
+10. «¿Cómo puedo probar la resiliencia de CENTRAL cuando se desconectan Registry, Kafka o una estación y comprobar que los servicios se recuperan correctamente?».
+11. «Explícame cómo organizar las rutas y la lógica de API_Central para consultar los datos de CENTRAL sin acceder directamente a la base de datos desde el exterior».
+12. «¿Cómo puedo implementar la autenticación de las peticiones de escritura de WM_W mediante WM_API_KEY?».
+13. «Ayúdame a implementar los endpoints de API_Central para consultar estaciones, operarios y riegos, siguiendo los contratos del proyecto».
+14. «¿Cómo debe responder API_Central cuando CENTRAL no está disponible y cómo puedo comprobar que devuelve un error 503?».
+15. «Explícame cómo debe funcionar WM_Registry para registrar una estación, renovar su token y tramitar su baja mediante la API REST HTTPS».
+16. «¿Cómo puedo hacer que WM_Registry avise a CENTRAL de las altas y bajas y reintente el envío si CENTRAL no responde?».
+17. «Ayúdame a comprobar que los tokens firmados por WM_Registry se validan correctamente en CENTRAL y que se rechazan cuando han caducado o no son válidos».
+18. «¿Cómo puedo conservar la base de datos SQLite de CENTRAL entre despliegues utilizando un volumen persistente?».
+19. «Revisa la configuración de los servicios wm-central, wm-registry y wm-api para comprobar que las variables de entorno y las claves compartidas coinciden».
+20. «Ayúdame a preparar pruebas de integración para verificar la API REST, la auditoría, la persistencia de datos y la recuperación de CENTRAL».
